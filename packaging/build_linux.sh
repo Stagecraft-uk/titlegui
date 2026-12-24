@@ -82,7 +82,7 @@ rm -rf "$VENV"
 "$BUILD_ROOT/portable-python/bin/python3.12" -m venv "$VENV"
 "$VENV/bin/python" -m pip install --quiet --upgrade pip
 "$VENV/bin/python" -m pip install --quiet --no-deps "$PILLOW_WHEEL"
-"$VENV/bin/python" -m pip install --quiet "pyinstaller==$PYINSTALLER_VERSION"
+"$VENV/bin/python" -m pip install --quiet "pyinstaller==$PYINSTALLER_VERSION" "tkinterdnd2==0.7.0"
 
 ARGS=(
     --noconfirm
@@ -100,6 +100,7 @@ ARGS=(
     --add-data "$ROOT/assets/fonts/NotoSans-BoldItalic.ttf:fonts"
     --add-data "$ROOT/assets/fonts/OFL.txt:licenses"
     --add-data "$ROOT/packaging/GPL-3.0.txt:licenses"
+    --add-data "$ROOT/packaging/LICENSE-tkinterdnd2.txt:licenses"
     --add-data "$ROOT/THIRD_PARTY_NOTICES.md:licenses"
     --add-data "$ROOT/LICENSE:licenses"
     --distpath "$BUILD_ROOT/dist"

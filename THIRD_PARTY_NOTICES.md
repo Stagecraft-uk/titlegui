@@ -27,6 +27,38 @@ The standalone executable invokes the bundled `ffmpeg` and `ffprobe`
 executables for image normalisation and video frame extraction. They remain
 separate executable programs bundled alongside TitleGUI.
 
+## TkinterDnD2 / tkdnd
+
+- TkinterDnD2 0.7.0 wraps the tkdnd Tk extension for native drag-and-drop.
+- License: MIT (wrapper) — full text in `packaging/LICENSE-tkinterdnd2.txt`
+- Upstream: https://github.com/Eliav2/tkinterdnd2 and
+  https://github.com/petasis/tkdnd
+
+## Downloadable AI models and optional runtimes (not bundled)
+
+TitleGUI does not bundle model weights or the optional Python inference
+packages. When downloaded or imported by the user, the following upstream
+licenses apply:
+
+- Whisper.cpp / OpenAI Whisper GGML models: MIT License.
+  Upstream: https://github.com/ggerganov/whisper.cpp and
+  https://huggingface.co/ggerganov/whisper.cpp
+- U-2-Net, U-2-Net Human Segmentation, U-2-NetP and DIS / IS-Net ONNX models:
+  Apache License 2.0. The ONNX redistributions are fetched from rembg's
+  release assets, which are provided under the MIT License.
+  Upstream: https://github.com/xuebinqin/U-2-Net,
+  https://github.com/xuebinqin/DIS and https://github.com/danielgatis/rembg
+- Optional `onnxruntime` Python binding: MIT License.
+  Upstream: https://github.com/microsoft/onnxruntime
+- Optional `numpy`: BSD-3-Clause License. Upstream: https://numpy.org
+- Optional `faster-whisper` and `openai-whisper`: MIT License, used only if
+  the user installs them for the alternative Python transcription backends.
+- Optional `whisper-cli` executable: MIT License, used only if the user
+  installs/builds whisper.cpp locally.
+
+Users are responsible for reviewing the upstream license files before
+redistributing downloaded model files.
+
 ## Python, Tcl/Tk and Pillow
 
 The standalone executable includes a portable Python 3.12 runtime, Tcl/Tk 9.0
