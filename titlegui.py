@@ -17,6 +17,8 @@ from tkinter import colorchooser, filedialog, messagebox, ttk
 
 from PIL import Image, ImageDraw, ImageFont, ImageTk
 
+__version__ = "1.1.0"
+
 CANVAS = {"portrait": (1080, 1920), "landscape": (1920, 1080)}
 ORIENT_LABEL = {"portrait": "9:16", "landscape": "16:9"}
 
@@ -93,6 +95,21 @@ GEOMETRY_KEYS = {
     "bar_h",
 }
 TEXT_KEYS = ("badge_text", "title_text", "subtitle_text")
+TEXT_LAYER_DEFAULTS = {
+    "text": "New Text",
+    "font_family": "Noto Sans",
+    "font_size": 64,
+    "color": "#FFFFFF",
+    "bold": False,
+    "italic": False,
+    "shadow": True,
+    "outline": False,
+    "bg_enabled": False,
+    "bg_color": "#000000",
+    "bg_opacity": 70,
+    "rotation": 0,
+    "align": "center",
+}
 
 BG = "#0b1015"
 TOOLBAR_BG = "#0e151c"
@@ -121,11 +138,65 @@ FMT_LABEL_BY_CODE = {code: label for label, code in FMT_OPTIONS}
 VIDEO_SUFFIXES = {".mp4", ".mov", ".m4v", ".mkv", ".webm", ".avi"}
 
 
+FONT_STYLE_FILES = {
+    "regular": "-Regular.ttf",
+    "bold": "-Bold.ttf",
+    "italic": "-Italic.ttf",
+    "bold_italic": "-BoldItalic.ttf",
+}
+
+
+def _bundle_root():
+    if getattr(sys, "frozen", False):
+        return getattr(sys, "_MEIPASS", os.path.dirname(os.path.abspath(sys.executable)))
+    return None
+
+
+def _bundled_file(*parts):
+    root = _bundle_root()
+    if not root:
+        return None
+    return os.path.join(root, *parts)
+
+
+def asset_path(*parts):
+    bundled = _bundled_file(*parts)
+    if bundled:
+        return bundled
+    return os.path.join(os.path.dirname(os.path.abspath(__file__)), *parts)
+
+
+def _bundled_noto_styles():
+    regular = _bundled_file("fonts", "NotoSans-Regular.ttf")
+    if not regular or not os.path.isfile(regular):
+        return {}
+    styles = {}
+    for style, suffix in FONT_STYLE_FILES.items():
+        candidate = _bundled_file("fonts", f"NotoSans{suffix}")
+        if candidate and os.path.isfile(candidate):
+            styles[style] = candidate
+    return styles
+
+
+def tool_path(name):
+    env_name = f"TITLEGUI_{name.upper()}"
+    override = os.environ.get(env_name)
+    if override and os.path.isfile(override):
+        return override
+    bundled = _bundled_file(name)
+    if bundled and os.path.isfile(bundled):
+        return bundled
+    return shutil.which(name) or name
+
+
 def resolve_font():
     candidates = []
     env_font = os.environ.get("TITLEGUI_FONT")
     if env_font:
         candidates.append(env_font)
+    bundled = _bundled_file("fonts", "NotoSans-Regular.ttf")
+    if bundled:
+        candidates.append(bundled)
     candidates.extend(
         [
             "/usr/share/fonts/noto/NotoSans-Regular.ttf",
@@ -143,6 +214,9 @@ def resolve_font():
 
 FONT_PATH = resolve_font()
 _FONT_CACHE = {}
+_FONT_CATALOG = None
+_CUSTOM_FONT_CACHE = {}
+_FONT_FAMILIES = []
 
 
 def get_font(size):
@@ -160,6 +234,310 @@ def get_font(size):
     return font
 
 
+def _fc_family_names(args):
+    try:
+        result = subprocess.run(
+            ["fc-list", *args, "--format", "%{family}\n"],
+            capture_output=True,
+            text=True,
+            timeout=10,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return set()
+    if result.returncode != 0:
+        return set()
+    names = set()
+    for line in result.stdout.splitlines():
+        for name in line.split(","):
+            name = name.strip()
+            if name:
+                names.add(name)
+    return names
+
+
+def _build_font_catalog():
+    global _FONT_CATALOG, _FONT_FAMILIES
+    if _FONT_CATALOG is not None:
+        return _FONT_CATALOG
+    catalog = {}
+    latin = _fc_family_names([":lang=en"])
+    try:
+        result = subprocess.run(
+            ["fc-list", "--format", "%{family}\t%{style}\t%{file}\n"],
+            capture_output=True,
+            text=True,
+            timeout=10,
+        )
+    except (OSError, subprocess.SubprocessError):
+        result = None
+    if result is not None and result.returncode == 0:
+        for line in result.stdout.splitlines():
+            parts = line.split("\t")
+            if len(parts) != 3:
+                continue
+            family_field, style, path = parts
+            if not path or not os.path.isfile(path):
+                continue
+            if Path(path).suffix.lower() not in {".ttf", ".otf", ".ttc"}:
+                continue
+            families = [part.strip() for part in family_field.split(",") if part.strip()]
+            if not families:
+                continue
+            family = families[0]
+            if latin and family not in latin:
+                continue
+            style_l = style.strip().lower()
+            style_parts = [
+                part.strip()
+                for part in style_l.replace(";", ",").split(",")
+                if part.strip()
+            ]
+            italic = any(
+                "italic" in part or "oblique" in part for part in style_parts
+            )
+            bold = any(
+                word in part
+                for part in style_parts
+                for word in ("bold", "black", "heavy")
+            )
+            primary = style_parts[0] if style_parts else style_l
+            if bold and italic:
+                bucket = "bold_italic"
+                rank = 0 if "bold" in primary else 2
+            elif bold:
+                bucket = "bold"
+                rank = 0 if primary == "bold" else (1 if "semi" in primary else 2)
+            elif italic:
+                bucket = "italic"
+                rank = 0 if primary in {"italic", "oblique"} else 2
+            else:
+                bucket = "regular"
+                if primary in {"regular", "normal", "roman", "book"}:
+                    rank = 0
+                elif "medium" in primary:
+                    rank = 2
+                else:
+                    rank = 3
+            styles = catalog.setdefault(family, {})
+            current = styles.get(bucket)
+            if current is None or rank < current[0]:
+                styles[bucket] = (rank, path)
+    bundled_styles = _bundled_noto_styles()
+    if bundled_styles:
+        styles = catalog.setdefault("Noto Sans", {})
+        for bucket, path in bundled_styles.items():
+            styles[bucket] = (-1, path)
+    catalog = {
+        family: {bucket: item[1] for bucket, item in styles.items()}
+        for family, styles in catalog.items()
+        if styles
+    }
+    if not catalog and FONT_PATH:
+        styles = {"regular": FONT_PATH}
+        if "Regular" in FONT_PATH:
+            for token, key in (
+                ("Bold", "bold"),
+                ("Italic", "italic"),
+                ("BoldItalic", "bold_italic"),
+            ):
+                candidate = FONT_PATH.replace("Regular", token)
+                if os.path.isfile(candidate):
+                    styles[key] = candidate
+        catalog["Noto Sans"] = styles
+    _FONT_CATALOG = catalog
+    _FONT_FAMILIES = sorted(catalog.keys())
+    return _FONT_CATALOG
+
+
+def font_families():
+    _build_font_catalog()
+    return list(_FONT_FAMILIES)
+
+
+def default_font_family():
+    families = font_families()
+    if "Noto Sans" in families:
+        return "Noto Sans"
+    if "DejaVu Sans" in families:
+        return "DejaVu Sans"
+    if families:
+        return families[0]
+    return "Noto Sans"
+
+
+def get_custom_font(size, family, bold=False, italic=False):
+    size = max(1, int(size))
+    catalog = _build_font_catalog()
+    styles = catalog.get(family)
+    path = None
+    if styles:
+        if bold and italic:
+            path = (
+                styles.get("bold_italic")
+                or styles.get("bold")
+                or styles.get("italic")
+                or styles.get("regular")
+            )
+        elif bold:
+            path = styles.get("bold") or styles.get("regular") or styles.get("bold_italic")
+        elif italic:
+            path = (
+                styles.get("italic")
+                or styles.get("regular")
+                or styles.get("bold_italic")
+            )
+        else:
+            path = styles.get("regular") or styles.get("bold") or styles.get("italic")
+    if not path:
+        path = FONT_PATH
+    key = (path, size)
+    font = _CUSTOM_FONT_CACHE.get(key)
+    if font is None:
+        if path:
+            try:
+                font = ImageFont.truetype(path, size)
+            except OSError:
+                font = ImageFont.load_default()
+        else:
+            font = ImageFont.load_default()
+        _CUSTOM_FONT_CACHE[key] = font
+    return font
+
+
+def _clean_layer_text(value):
+    return str(value).replace("\r\n", "\n").replace("\r", "\n")
+
+
+def _wrap_layer_text(draw, text, font, max_width):
+    lines = []
+    for paragraph in text.split("\n"):
+        if not paragraph:
+            lines.append("")
+            continue
+        words = paragraph.split(" ")
+        line = ""
+        for word in words:
+            candidate = word if not line else f"{line} {word}"
+            if draw.textlength(candidate, font=font) <= max_width:
+                line = candidate
+                continue
+            if line:
+                lines.append(line)
+                line = ""
+            if draw.textlength(word, font=font) <= max_width:
+                line = word
+                continue
+            chunk = ""
+            for char in word:
+                trial = chunk + char
+                if chunk and draw.textlength(trial, font=font) > max_width:
+                    lines.append(chunk)
+                    chunk = char
+                else:
+                    chunk = trial
+            line = chunk
+        lines.append(line)
+    return lines
+
+
+def draw_text_layer(image, layer, scale=1.0):
+    x = int(round(float(layer.get("x", 0)) * scale))
+    y = int(round(float(layer.get("y", 0)) * scale))
+    width = max(1, int(round(float(layer.get("w", 0)) * scale)))
+    height = max(1, int(round(float(layer.get("h", 0)) * scale)))
+    tile = Image.new("RGBA", (width, height), (0, 0, 0, 0))
+    draw = ImageDraw.Draw(tile, "RGBA")
+
+    bg_enabled = bool(layer.get("bg_enabled", False))
+    if bg_enabled:
+        opacity = max(0, min(100, int(round(float(layer.get("bg_opacity", 100))))))
+        if opacity > 0:
+            fill = parse_color(
+                layer.get("bg_color", "#000000"), round(opacity * 255 / 100)
+            )
+            radius = max(0, min(width, height) // 2)
+            draw.rounded_rectangle(
+                [0, 0, width - 1, height - 1], radius=radius, fill=fill
+            )
+
+    text = _clean_layer_text(layer.get("text", ""))
+    if text:
+        raw_size = max(1.0, float(layer.get("font_size", 48)))
+        font_size = max(1, int(round(raw_size * scale)))
+        family = layer.get("font_family") or default_font_family()
+        font = get_custom_font(
+            font_size,
+            family,
+            bool(layer.get("bold", False)),
+            bool(layer.get("italic", False)),
+        )
+        pad = max(2, int(round(font_size * (0.28 if bg_enabled else 0.08))))
+        outline = bool(layer.get("outline", False))
+        shadow = bool(layer.get("shadow", False))
+        stroke_width = max(1, int(round(font_size * 0.045))) if outline else 0
+        max_text_width = max(1, width - 2 * pad - 2 * stroke_width)
+        lines = _wrap_layer_text(draw, text, font, max_text_width)
+        try:
+            ascent, descent = font.getmetrics()
+            line_height = max(1, ascent + descent)
+        except Exception:
+            bbox = draw.textbbox((0, 0), "Ag", font=font)
+            line_height = max(1, bbox[3] - bbox[1])
+        spacing = max(0, int(round(font_size * 0.16)))
+        total_height = len(lines) * line_height + max(0, len(lines) - 1) * spacing
+        top = (height - total_height) / 2.0
+        shadow_offset = max(1, int(round(font_size * 0.06))) if shadow else 0
+        align = str(layer.get("align", "center")).lower()
+        fill_color = parse_color(layer.get("color", "#FFFFFF"))
+        shadow_color = (0, 0, 0, 210)
+        outline_color = (0, 0, 0, 255)
+
+        for index, line in enumerate(lines):
+            if not line:
+                continue
+            line_width = draw.textlength(line, font=font)
+            if align == "left":
+                tx = pad
+            elif align == "right":
+                tx = width - pad - line_width
+            else:
+                tx = (width - line_width) / 2.0
+            ty = top + index * (line_height + spacing)
+            bbox = draw.textbbox(
+                (0, 0), line, font=font, stroke_width=stroke_width
+            )
+            bx = -bbox[0]
+            by = -bbox[1]
+            if shadow:
+                draw.text(
+                    (tx + bx + shadow_offset, ty + by + shadow_offset),
+                    line,
+                    font=font,
+                    fill=shadow_color,
+                    stroke_width=stroke_width,
+                    stroke_fill=shadow_color,
+                )
+            draw.text(
+                (tx + bx, ty + by),
+                line,
+                font=font,
+                fill=fill_color,
+                stroke_width=stroke_width,
+                stroke_fill=outline_color if outline else None,
+            )
+
+    angle = float(layer.get("rotation", 0) or 0)
+    if abs(angle) > 0.001:
+        rotated = tile.rotate(
+            -angle, resample=Image.Resampling.BICUBIC, expand=True
+        )
+        px = int(round(x + width / 2.0 - rotated.width / 2.0))
+        py = int(round(y + height / 2.0 - rotated.height / 2.0))
+        image.paste(rotated, (px, py), rotated)
+    else:
+        image.paste(tile, (x, y), tile)
+
+
 def parse_color(value, alpha=255):
     text = str(value).strip().lstrip("#")
     if len(text) == 3:
@@ -171,6 +549,37 @@ def parse_color(value, alpha=255):
     except (ValueError, IndexError):
         r, g, b = 255, 255, 255
     return (r, g, b, max(0, min(255, int(alpha))))
+
+
+def normalize_hex_color(value, default="#FFFFFF"):
+    text = str(value or "").strip().lstrip("#")
+    if len(text) == 3:
+        text = "".join(ch * 2 for ch in text)
+    if len(text) != 6:
+        return default
+    try:
+        int(text, 16)
+    except ValueError:
+        return default
+    return "#" + text.upper()
+
+
+def clamp_int(value, low, high, default):
+    try:
+        number = int(round(float(value)))
+    except (TypeError, ValueError, OverflowError):
+        return default
+    return max(low, min(high, number))
+
+
+def coerce_bool(value):
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, (int, float)):
+        return bool(value)
+    if isinstance(value, str):
+        return value.strip().lower() in {"1", "true", "yes", "on"}
+    return False
 
 
 def normalize_text(value):
@@ -227,7 +636,7 @@ def draw_bar_text(
     )
 
 
-def render_title(base, state, fmt, scale=1.0):
+def render_title(base, state, fmt, scale=1.0, text_layers=None):
     image = base.copy()
     canvas_w, _ = CANVAS[fmt]
     draw = ImageDraw.Draw(image, "RGBA")
@@ -305,6 +714,9 @@ def render_title(base, state, fmt, scale=1.0):
         canvas_w,
         scale,
     )
+    if text_layers:
+        for layer in text_layers:
+            draw_text_layer(image, layer, scale)
     return image
 
 
@@ -328,7 +740,7 @@ def parse_frame_rate(value):
 
 def probe_video(path):
     cmd = [
-        "ffprobe",
+        tool_path("ffprobe"),
         "-v",
         "error",
         "-print_format",
@@ -497,6 +909,7 @@ class TitleGuiApp:
         self.drag_corner = None
         self.drag_origin = None
         self.drag_start = None
+        self.drag_layer_id = None
         self.cursor_name = ""
 
         self.current_fmt = "portrait"
@@ -505,12 +918,38 @@ class TitleGuiApp:
         self.state.update(STYLE_DEFAULTS)
         self.state.update(DEFAULTS["portrait"])
         self.state.update({key: "" for key in TEXT_KEYS})
+        self.text_layers = []
 
         self.num_vars = {}
         self.text_vars = {}
         self.num_widgets = {}
         self.text_entries = {}
         self.color_buttons = {}
+        self.layer_text_widget = None
+        self.layer_num_vars = {}
+        self.layer_num_widgets = {}
+        self.layer_family_var = None
+        self.layer_align_var = None
+        self.layer_bold_var = None
+        self.layer_italic_var = None
+        self.layer_shadow_var = None
+        self.layer_outline_var = None
+        self.layer_bg_var = None
+        self.layer_family_combo = None
+        self.layer_align_combo = None
+        self.layer_color_btn = None
+        self.layer_bg_color_btn = None
+        self.layer_list = None
+        self.layer_scroll = None
+        self.add_text_btn = None
+        self.delete_layer_btn = None
+        self._layer_detail_wrap = None
+        self._layer_detail_inner = None
+        self._text_text_outer = None
+        self._layer_list_ids = []
+        self._layer_syncing = False
+        self._layer_list_syncing = False
+        self._font_families = []
         self.frame_count_var = None
         self.rail_status_var = None
         self.slide_var = None
@@ -525,6 +964,14 @@ class TitleGuiApp:
         self.root.configure(bg=BG)
         self.root.geometry("1640x940")
         self.root.minsize(1320, 820)
+        self._window_icon = None
+        try:
+            icon_path = asset_path("assets", "titlegui.png")
+            if os.path.isfile(icon_path):
+                self._window_icon = tk.PhotoImage(file=icon_path)
+                self.root.iconphoto(True, self._window_icon)
+        except tk.TclError:
+            self._window_icon = None
         self.root.protocol("WM_DELETE_WINDOW", self.close)
 
         self._build_ui()
@@ -538,6 +985,7 @@ class TitleGuiApp:
         self._set_status("Ready", "normal")
         self._refresh_field_limits()
         self._sync_vars_from_state()
+        self._sync_layer_ui()
         self._update_header()
         self._update_info_label()
         self._poll_after = self.root.after(50, self._poll_queue)
@@ -814,6 +1262,12 @@ class TitleGuiApp:
         ttk.Button(
             actions, text="Open Video…", style="Tool.TButton", command=self.open_video_dialog
         ).pack(side="left")
+        ttk.Button(
+            actions, text="Save Template…", style="Tool.TButton", command=self.save_template
+        ).pack(side="left", padx=(8, 0))
+        ttk.Button(
+            actions, text="Load Template…", style="Tool.TButton", command=self.load_template
+        ).pack(side="left", padx=(8, 0))
 
         fmt_frame = ttk.Frame(toolbar, style="Toolbar.TFrame")
         fmt_frame.grid(row=0, column=4, sticky="e")
@@ -897,7 +1351,7 @@ class TitleGuiApp:
         )
         ttk.Label(
             header,
-            text="Drag badge to move  ·  corners resize  ·  drag bar to slide",
+            text="Drag text to move  ·  corners resize  ·  drag bar to slide",
             style="HeaderMuted.TLabel",
         ).pack(side="right")
 
@@ -960,7 +1414,231 @@ class TitleGuiApp:
         self.rail_canvas.bind("<Motion>", self._on_rail_hover)
 
     def _build_left_panel(self):
+        layers_sec = self._make_section("LAYERS")
+        list_row = ttk.Frame(layers_sec, style="Panel.TFrame")
+        list_row.pack(fill="x", pady=(0, 5))
+        self.layer_list = tk.Listbox(
+            list_row,
+            height=7,
+            bg=FIELD,
+            fg=TEXT,
+            selectbackground=ACCENT,
+            selectforeground="#061318",
+            activestyle="none",
+            exportselection=False,
+            highlightthickness=0,
+            bd=0,
+            font=self.f_small,
+        )
+        self.layer_list.pack(side="left", fill="x", expand=True)
+        self.layer_scroll = ttk.Scrollbar(
+            list_row, orient="vertical", command=self.layer_list.yview
+        )
+        self.layer_scroll.pack(side="left", fill="y")
+        self.layer_list.configure(yscrollcommand=self.layer_scroll.set)
+        self.layer_list.bind("<<ListboxSelect>>", self._on_layer_list_select)
+        layer_buttons = ttk.Frame(layers_sec, style="Panel.TFrame")
+        layer_buttons.pack(fill="x", pady=(0, 4))
+        self.add_text_btn = ttk.Button(
+            layer_buttons,
+            text="+ Add Text Layer",
+            style="PanelTool.TButton",
+            command=self.add_text_layer,
+        )
+        self.add_text_btn.pack(side="left", fill="x", expand=True)
+        self.delete_layer_btn = ttk.Button(
+            layer_buttons,
+            text="Delete Layer",
+            style="Small.TButton",
+            command=self.delete_selected_layer,
+            state="disabled",
+        )
+        self.delete_layer_btn.pack(side="left", padx=(6, 0))
+        ttk.Label(
+            layers_sec,
+            text="Custom text layers render above the quick Top Badge and Bottom Bar. Select a layer here or click a text box on the preview.",
+            style="Hint.TLabel",
+            wraplength=356,
+            justify="left",
+        ).pack(anchor="w", pady=(0, 2))
+
+        self._layer_detail_wrap = ttk.Frame(self.left_inner, style="Panel.TFrame")
+        self._layer_detail_inner = ttk.Frame(self._layer_detail_wrap, style="Panel.TFrame")
+        self._layer_detail_inner.pack(fill="x")
+        ttk.Label(
+            self._layer_detail_inner, text="TEXT LAYER", style="Section.TLabel"
+        ).pack(anchor="w")
+        tk.Frame(self._layer_detail_inner, bg=BORDER, height=1).pack(
+            fill="x", pady=(4, 6)
+        )
+        layer_body = ttk.Frame(self._layer_detail_inner, style="Panel.TFrame")
+        layer_body.pack(fill="x")
+        ttk.Label(layer_body, text="Text", style="PanelMuted.TLabel").pack(anchor="w")
+        self.layer_text_widget = tk.Text(
+            layer_body,
+            height=3,
+            bg=FIELD,
+            fg=TEXT,
+            insertbackground=TEXT,
+            selectbackground=ACCENT,
+            selectforeground="#061318",
+            relief="flat",
+            highlightthickness=1,
+            highlightbackground=BORDER,
+            highlightcolor=ACCENT,
+            wrap="word",
+            font=self.f_ui,
+            padx=7,
+            pady=5,
+        )
+        self.layer_text_widget.pack(fill="x", pady=(2, 5))
+        self.layer_text_widget.bind("<KeyRelease>", self._on_layer_text_changed)
+        self.layer_text_widget.bind("<FocusOut>", self._on_layer_text_changed)
+
+        self._font_families = font_families()
+        family_row = ttk.Frame(layer_body, style="Panel.TFrame")
+        family_row.pack(fill="x", pady=3)
+        ttk.Label(
+            family_row, text="Font", style="PanelMuted.TLabel", width=9, anchor="w"
+        ).pack(side="left")
+        self.layer_family_var = tk.StringVar(value=default_font_family())
+        self.layer_family_combo = ttk.Combobox(
+            family_row,
+            textvariable=self.layer_family_var,
+            values=self._font_families,
+            state="readonly",
+            style="Dark.TCombobox",
+            width=22,
+        )
+        self.layer_family_combo.pack(side="left", fill="x", expand=True)
+        self.layer_family_combo.bind(
+            "<<ComboboxSelected>>", self._on_layer_family_selected
+        )
+
+        self.layer_num_vars = {}
+        self.layer_num_widgets = {}
+        self._layer_pair_row(layer_body, ("Size", "font_size"), ("Rotation", "rotation"))
+        self._layer_pair_row(layer_body, ("X", "x"), ("Y", "y"))
+        self._layer_pair_row(layer_body, ("Width", "w"), ("Height", "h"))
+
+        color_align = ttk.Frame(layer_body, style="Panel.TFrame")
+        color_align.pack(fill="x", pady=3)
+        color_align.columnconfigure(0, weight=1, uniform="layercolor")
+        color_align.columnconfigure(1, weight=1, uniform="layercolor")
+        color_group = ttk.Frame(color_align, style="Panel.TFrame")
+        color_group.grid(row=0, column=0, sticky="w")
+        ttk.Label(
+            color_group, text="Colour", style="PanelMuted.TLabel", width=8, anchor="w"
+        ).pack(side="left")
+        self.layer_color_btn = tk.Button(
+            color_group,
+            text="",
+            width=4,
+            height=1,
+            bg="#FFFFFF",
+            activebackground="#FFFFFF",
+            relief="solid",
+            bd=1,
+            highlightthickness=0,
+            cursor="hand2",
+            command=lambda: self._pick_layer_color("color"),
+        )
+        self.layer_color_btn.pack(side="left")
+        align_group = ttk.Frame(color_align, style="Panel.TFrame")
+        align_group.grid(row=0, column=1, sticky="w")
+        ttk.Label(
+            align_group, text="Align", style="PanelMuted.TLabel", width=6, anchor="w"
+        ).pack(side="left")
+        self.layer_align_var = tk.StringVar(value="Center")
+        self.layer_align_combo = ttk.Combobox(
+            align_group,
+            textvariable=self.layer_align_var,
+            values=["Center", "Left", "Right"],
+            state="readonly",
+            style="Dark.TCombobox",
+            width=8,
+        )
+        self.layer_align_combo.pack(side="left")
+        self.layer_align_combo.bind(
+            "<<ComboboxSelected>>", self._on_layer_align_selected
+        )
+
+        toggle_row = ttk.Frame(layer_body, style="Panel.TFrame")
+        toggle_row.pack(fill="x", pady=3)
+        self.layer_bold_var = tk.BooleanVar(value=False)
+        self.layer_italic_var = tk.BooleanVar(value=False)
+        self.layer_shadow_var = tk.BooleanVar(value=False)
+        self.layer_outline_var = tk.BooleanVar(value=False)
+        for label, var in (
+            ("Bold", self.layer_bold_var),
+            ("Italic", self.layer_italic_var),
+            ("Shadow", self.layer_shadow_var),
+            ("Outline", self.layer_outline_var),
+        ):
+            tk.Checkbutton(
+                toggle_row,
+                text=label,
+                variable=var,
+                command=self._on_layer_toggle_changed,
+                bg=PANEL,
+                fg=TEXT,
+                selectcolor=FIELD,
+                activebackground=PANEL,
+                activeforeground=TEXT,
+                highlightthickness=0,
+                bd=0,
+                font=self.f_small,
+            ).pack(side="left", padx=(0, 4))
+
+        pill_row = ttk.Frame(layer_body, style="Panel.TFrame")
+        pill_row.pack(fill="x", pady=3)
+        self.layer_bg_var = tk.BooleanVar(value=False)
+        tk.Checkbutton(
+            pill_row,
+            text="Background pill",
+            variable=self.layer_bg_var,
+            command=self._on_layer_toggle_changed,
+            bg=PANEL,
+            fg=TEXT,
+            selectcolor=FIELD,
+            activebackground=PANEL,
+            activeforeground=TEXT,
+            highlightthickness=0,
+            bd=0,
+            font=self.f_small,
+        ).pack(side="left")
+        ttk.Label(
+            pill_row, text="Colour", style="PanelMuted.TLabel"
+        ).pack(side="left", padx=(8, 4))
+        self.layer_bg_color_btn = tk.Button(
+            pill_row,
+            text="",
+            width=4,
+            height=1,
+            bg="#000000",
+            activebackground="#000000",
+            relief="solid",
+            bd=1,
+            highlightthickness=0,
+            cursor="hand2",
+            command=lambda: self._pick_layer_color("bg_color"),
+        )
+        self.layer_bg_color_btn.pack(side="left")
+        opacity_row = ttk.Frame(layer_body, style="Panel.TFrame")
+        opacity_row.pack(fill="x", pady=3)
+        self._make_layer_num_field(
+            opacity_row, "Opacity %", "bg_opacity", label_width=10
+        ).pack(side="left")
+        ttk.Label(
+            layer_body,
+            text="Drag in the preview to move and use the corner handles to resize. Positive rotation is clockwise.",
+            style="Hint.TLabel",
+            wraplength=356,
+            justify="left",
+        ).pack(anchor="w", pady=(4, 0))
+
         text_sec = self._make_section("TITLE TEXT")
+        self._text_text_outer = text_sec.master
         self.text_vars = {}
         self.text_entries = {}
         for key, label in (
@@ -1075,7 +1753,7 @@ class TitleGuiApp:
         ).pack(fill="x")
         ttk.Label(
             reset_wrap,
-            text="Reset returns positions and sizes to the current format preset. Text, colours and opacity are kept.",
+            text="Reset returns the quick Top Badge and Bottom Bar to the current format preset. Custom text layers, text, colours and opacity are kept.",
             style="Hint.TLabel",
             wraplength=356,
             justify="left",
@@ -1110,6 +1788,47 @@ class TitleGuiApp:
             widget2 = make(second)
             widget2.grid(row=0, column=1, sticky="w")
         return row
+
+    def _layer_pair_row(self, parent, first, second=None):
+        row = ttk.Frame(parent, style="Panel.TFrame")
+        row.pack(fill="x", pady=3)
+        row.columnconfigure(0, weight=1, uniform="layerpair")
+        row.columnconfigure(1, weight=1, uniform="layerpair")
+        widget1 = self._make_layer_num_field(row, first[0], first[1])
+        widget1.grid(row=0, column=0, sticky="w")
+        if second is not None:
+            widget2 = self._make_layer_num_field(row, second[0], second[1])
+            widget2.grid(row=0, column=1, sticky="w")
+        return row
+
+    def _make_layer_num_field(self, parent, label, key, label_width=8):
+        frame = ttk.Frame(parent, style="Panel.TFrame")
+        ttk.Label(
+            frame,
+            text=label,
+            style="PanelMuted.TLabel",
+            width=label_width,
+            anchor="w",
+        ).pack(side="left")
+        var = tk.StringVar(value="0")
+        self.layer_num_vars[key] = var
+        spin = ttk.Spinbox(
+            frame,
+            from_=-180,
+            to=4000,
+            increment=1,
+            textvariable=var,
+            width=6,
+            style="Dark.TSpinbox",
+            justify="center",
+        )
+        spin.pack(side="left")
+        spin.bind("<Return>", lambda _e, k=key: self._commit_layer_num(k, True))
+        spin.bind("<FocusOut>", lambda _e, k=key: self._commit_layer_num(k, False))
+        spin.bind("<KP_Enter>", lambda _e, k=key: self._commit_layer_num(k, True))
+        var.trace_add("write", lambda *_args, k=key: self._on_layer_num_changed(k))
+        self.layer_num_widgets[key] = spin
+        return frame
 
     def _make_num_field(self, parent, label, key, compact=True):
         frame = ttk.Frame(parent, style="Panel.TFrame")
@@ -1243,8 +1962,9 @@ class TitleGuiApp:
             self.root.bind(f"<Shift-{key_name}>", self._on_arrow)
 
     def _on_escape(self, _event=None):
-        self.active = None
+        self._set_active(None)
         self.drag_mode = None
+        self.drag_layer_id = None
         self._refresh_preview()
         return "break"
 
@@ -1253,8 +1973,25 @@ class TitleGuiApp:
         if widget is None:
             return False
         return isinstance(
-            widget, (tk.Entry, ttk.Entry, ttk.Spinbox, ttk.Combobox, ttk.Scale)
-        ) or widget.winfo_class() in {"TEntry", "TSpinbox", "TCombobox", "TScale", "Entry"}
+            widget,
+            (
+                tk.Entry,
+                tk.Text,
+                tk.Listbox,
+                ttk.Entry,
+                ttk.Spinbox,
+                ttk.Combobox,
+                ttk.Scale,
+            ),
+        ) or widget.winfo_class() in {
+            "TEntry",
+            "TSpinbox",
+            "TCombobox",
+            "TScale",
+            "Entry",
+            "Text",
+            "Listbox",
+        }
 
     def _on_arrow(self, event):
         if self._focus_in_text_input() or self.media_kind is None or self.base_full is None:
@@ -1264,7 +2001,27 @@ class TitleGuiApp:
         key = event.keysym
         canvas_w, canvas_h = CANVAS[self.current_fmt]
         changed = False
-        if self.active == "badge":
+        layer = self._selected_text_layer()
+        if layer is not None:
+            dx = dy = 0
+            if key == "Left":
+                dx = -step
+            elif key == "Right":
+                dx = step
+            elif key == "Up":
+                dy = -step
+            elif key == "Down":
+                dy = step
+            max_x = max(0, canvas_w - layer["w"])
+            max_y = max(0, canvas_h - layer["h"])
+            new_x = max(0, min(max_x, layer["x"] + dx))
+            new_y = max(0, min(max_y, layer["y"] + dy))
+            if new_x != layer["x"] or new_y != layer["y"]:
+                layer["x"] = new_x
+                layer["y"] = new_y
+                self._sync_layer_num_vars(layer, {"x", "y"})
+                changed = True
+        elif self.active == "badge":
             dx = dy = 0
             if key == "Left":
                 dx = -step
@@ -1455,6 +2212,611 @@ class TitleGuiApp:
         finally:
             self._syncing = False
 
+    def _find_text_layer(self, layer_id):
+        if not layer_id:
+            return None
+        for layer in self.text_layers:
+            if layer.get("id") == layer_id:
+                return layer
+        return None
+
+    def _selected_text_layer(self):
+        return self._find_text_layer(self.active)
+
+    def _new_text_layer(self):
+        canvas_w, canvas_h = CANVAS[self.current_fmt]
+        font_size = 64 if self.current_fmt == "portrait" else 72
+        width = max(48, int(canvas_w * 0.72))
+        height = max(32, int(font_size * 2.4))
+        x = max(0, (canvas_w - width) // 2)
+        y = max(0, (canvas_h - height) // 2)
+        families = self._font_families or font_families()
+        family = default_font_family()
+        if family not in families and families:
+            family = families[0]
+        layer = dict(TEXT_LAYER_DEFAULTS)
+        layer.update(
+            {
+                "id": f"txt-{uuid.uuid4().hex[:10]}",
+                "x": x,
+                "y": y,
+                "w": width,
+                "h": height,
+                "font_family": family,
+                "font_size": font_size,
+            }
+        )
+        return layer
+
+    def _layer_preview_text(self, layer):
+        snippet = _clean_layer_text(layer.get("text", "")).replace("\n", " / ").strip()
+        if len(snippet) > 28:
+            snippet = snippet[:27] + "…"
+        return f"Text · {snippet}" if snippet else "Text · (empty)"
+
+    def _refresh_layer_list(self):
+        if self.layer_list is None:
+            return
+        self._layer_list_syncing = True
+        try:
+            self.layer_list.delete(0, "end")
+            self._layer_list_ids = []
+            for layer in reversed(self.text_layers):
+                self.layer_list.insert("end", self._layer_preview_text(layer))
+                self._layer_list_ids.append(layer["id"])
+            self.layer_list.insert("end", "Bottom Bar · quick preset")
+            self._layer_list_ids.append("bar")
+            self.layer_list.insert("end", "Top Badge · quick preset")
+            self._layer_list_ids.append("badge")
+            if self.active in self._layer_list_ids:
+                index = self._layer_list_ids.index(self.active)
+                self.layer_list.selection_set(index)
+                self.layer_list.see(index)
+            else:
+                self.layer_list.selection_clear(0, "end")
+        finally:
+            self._layer_list_syncing = False
+        if self.delete_layer_btn is not None:
+            state = "normal" if self._selected_text_layer() is not None else "disabled"
+            self.delete_layer_btn.configure(state=state)
+
+    def _refresh_layer_inspector(self):
+        if self._layer_detail_wrap is None:
+            return
+        layer = self._selected_text_layer()
+        if layer is None:
+            if self._layer_detail_wrap.winfo_manager():
+                self._layer_detail_wrap.pack_forget()
+            return
+        if not self._layer_detail_wrap.winfo_manager():
+            self._layer_detail_wrap.pack(
+                fill="x", padx=14, pady=(11, 0), before=self._text_text_outer
+            )
+        self._load_layer_vars(layer)
+
+    def _sync_layer_ui(self):
+        self._refresh_layer_list()
+        self._refresh_layer_inspector()
+
+    def _set_active(self, layer_id):
+        self.active = layer_id
+        if self.layer_list is not None:
+            self._sync_layer_ui()
+
+    def _on_layer_list_select(self, _event=None):
+        if self._layer_list_syncing or self.layer_list is None:
+            return
+        selected = self.layer_list.curselection()
+        if not selected:
+            return
+        index = selected[0]
+        if index < 0 or index >= len(self._layer_list_ids):
+            return
+        self.active = self._layer_list_ids[index]
+        self.drag_mode = None
+        self.drag_layer_id = None
+        self._sync_layer_ui()
+        self._refresh_preview()
+
+    def _load_layer_vars(self, layer):
+        if layer is None:
+            return
+        was_syncing = self._layer_syncing
+        self._layer_syncing = True
+        try:
+            if self.layer_text_widget is not None:
+                self.layer_text_widget.delete("1.0", "end")
+                self.layer_text_widget.insert("1.0", str(layer.get("text", "")))
+            if self.layer_family_var is not None:
+                self.layer_family_var.set(
+                    str(layer.get("font_family", default_font_family()))
+                )
+            if self.layer_align_var is not None:
+                self.layer_align_var.set(str(layer.get("align", "center")).capitalize())
+            for key, var in self.layer_num_vars.items():
+                var.set(str(layer.get(key, 0)))
+            if self.layer_bold_var is not None:
+                self.layer_bold_var.set(bool(layer.get("bold", False)))
+            if self.layer_italic_var is not None:
+                self.layer_italic_var.set(bool(layer.get("italic", False)))
+            if self.layer_shadow_var is not None:
+                self.layer_shadow_var.set(bool(layer.get("shadow", True)))
+            if self.layer_outline_var is not None:
+                self.layer_outline_var.set(bool(layer.get("outline", False)))
+            if self.layer_bg_var is not None:
+                self.layer_bg_var.set(bool(layer.get("bg_enabled", False)))
+            if self.layer_color_btn is not None:
+                color = layer.get("color", "#FFFFFF")
+                self.layer_color_btn.configure(bg=color, activebackground=color)
+            if self.layer_bg_color_btn is not None:
+                color = layer.get("bg_color", "#000000")
+                self.layer_bg_color_btn.configure(bg=color, activebackground=color)
+            self._refresh_layer_field_limits(layer)
+        finally:
+            self._layer_syncing = was_syncing
+
+    def _sync_layer_num_vars(self, layer, keys=None):
+        if layer is None:
+            return
+        was_syncing = self._layer_syncing
+        self._layer_syncing = True
+        try:
+            for key, var in self.layer_num_vars.items():
+                if keys is not None and key not in keys:
+                    continue
+                target = str(layer.get(key, 0))
+                if var.get() != target:
+                    var.set(target)
+        finally:
+            self._layer_syncing = was_syncing
+
+    def _layer_dynamic_range(self, layer, key):
+        canvas_w, canvas_h = CANVAS[self.current_fmt]
+        if key == "w":
+            return 48, canvas_w
+        if key == "h":
+            return 32, canvas_h
+        if key == "x":
+            return 0, max(0, canvas_w - int(layer.get("w", 48)))
+        if key == "y":
+            return 0, max(0, canvas_h - int(layer.get("h", 32)))
+        if key == "font_size":
+            return 8, 300
+        if key == "bg_opacity":
+            return 0, 100
+        if key == "rotation":
+            return -180, 180
+        return 0, max(canvas_w, canvas_h)
+
+    def _refresh_layer_field_limits(self, layer):
+        if layer is None or not self.layer_num_widgets:
+            return
+        for key, widget in self.layer_num_widgets.items():
+            low, high = self._layer_dynamic_range(layer, key)
+            try:
+                widget.configure(from_=low, to=high)
+            except tk.TclError:
+                pass
+
+    def _enforce_layer_geometry(self, layer):
+        canvas_w, canvas_h = CANVAS[self.current_fmt]
+        changed = []
+
+        def clamp(key, low, high):
+            value = max(low, min(high, int(layer.get(key, low))))
+            if value != layer.get(key):
+                layer[key] = value
+                changed.append(key)
+
+        clamp("w", 48, canvas_w)
+        clamp("h", 32, canvas_h)
+        clamp("x", 0, max(0, canvas_w - layer["w"]))
+        clamp("y", 0, max(0, canvas_h - layer["h"]))
+        return changed
+
+    def _clamp_text_layers(self):
+        for layer in self.text_layers:
+            self._enforce_layer_geometry(layer)
+
+    def _on_layer_text_changed(self, _event=None):
+        if self._layer_syncing or self.layer_text_widget is None:
+            return
+        layer = self._selected_text_layer()
+        if layer is None:
+            return
+        text = self.layer_text_widget.get("1.0", "end-1c")
+        if text != layer.get("text", ""):
+            layer["text"] = text
+            self._refresh_layer_list()
+            self._request_preview()
+
+    def _on_layer_num_changed(self, key):
+        if self._layer_syncing:
+            return
+        layer = self._selected_text_layer()
+        if layer is None:
+            return
+        raw = self.layer_num_vars[key].get().strip()
+        if not raw:
+            return
+        try:
+            value = int(raw)
+        except ValueError:
+            return
+        low, high = self._layer_dynamic_range(layer, key)
+        if value < low or value > high:
+            return
+        if value == layer.get(key):
+            return
+        layer[key] = value
+        clamped = self._enforce_layer_geometry(layer)
+        if clamped:
+            self._sync_layer_num_vars(layer, set(clamped) - {key})
+        self._refresh_layer_field_limits(layer)
+        self._request_preview()
+
+    def _commit_layer_num(self, key, select=False):
+        layer = self._selected_text_layer()
+        if layer is None:
+            return None
+        raw = self.layer_num_vars[key].get().strip()
+        try:
+            value = int(raw)
+        except ValueError:
+            value = int(layer.get(key, 0))
+        low, high = self._layer_dynamic_range(layer, key)
+        value = max(low, min(high, value))
+        changed = value != layer.get(key)
+        layer[key] = value
+        clamped = self._enforce_layer_geometry(layer)
+        self._sync_layer_num_vars(layer)
+        self._refresh_layer_field_limits(layer)
+        if changed or clamped or raw != str(value):
+            self._request_preview()
+        if select:
+            widget = self.layer_num_widgets.get(key)
+            if widget is not None:
+                widget.selection_range(0, "end")
+                widget.icursor("end")
+            return "break"
+        return None
+
+    def _on_layer_family_selected(self, _event=None):
+        if self._layer_syncing:
+            return
+        layer = self._selected_text_layer()
+        if layer is None:
+            return
+        family = self.layer_family_var.get()
+        if family and family != layer.get("font_family"):
+            layer["font_family"] = family
+            self._request_preview()
+
+    def _on_layer_align_selected(self, _event=None):
+        if self._layer_syncing:
+            return
+        layer = self._selected_text_layer()
+        if layer is None:
+            return
+        value = self.layer_align_var.get().lower()
+        if value in {"center", "left", "right"} and value != layer.get("align"):
+            layer["align"] = value
+            self._request_preview()
+
+    def _on_layer_toggle_changed(self):
+        if self._layer_syncing:
+            return
+        layer = self._selected_text_layer()
+        if layer is None:
+            return
+        layer["bold"] = bool(self.layer_bold_var.get())
+        layer["italic"] = bool(self.layer_italic_var.get())
+        layer["shadow"] = bool(self.layer_shadow_var.get())
+        layer["outline"] = bool(self.layer_outline_var.get())
+        layer["bg_enabled"] = bool(self.layer_bg_var.get())
+        self._request_preview()
+
+    def _pick_layer_color(self, prop):
+        layer = self._selected_text_layer()
+        if layer is None:
+            return
+        current = layer.get(prop, "#FFFFFF")
+        chosen = colorchooser.askcolor(
+            color=current,
+            parent=self.root,
+            title=f"Choose text layer {prop.replace('_', ' ')}",
+        )
+        if chosen and chosen[1]:
+            value = str(chosen[1]).upper()
+            layer[prop] = value
+            button = self.layer_color_btn if prop == "color" else self.layer_bg_color_btn
+            if button is not None:
+                button.configure(bg=value, activebackground=value)
+            self._request_preview()
+
+    def add_text_layer(self):
+        layer = self._new_text_layer()
+        self.text_layers.append(layer)
+        self.drag_mode = None
+        self.drag_layer_id = None
+        self._set_active(layer["id"])
+        self._request_preview()
+        self._set_status(
+            "Added text layer — drag it on the preview or edit it in the left panel",
+            "ok",
+        )
+
+    def delete_selected_layer(self):
+        layer = self._selected_text_layer()
+        if layer is None:
+            self._set_status(
+                "Select a custom text layer to delete — the Top Badge and Bottom Bar presets stay in place",
+                "normal",
+            )
+            return
+        index = self.text_layers.index(layer)
+        self.text_layers.pop(index)
+        self.drag_mode = None
+        self.drag_layer_id = None
+        next_id = None
+        if self.text_layers:
+            next_id = self.text_layers[min(index, len(self.text_layers) - 1)]["id"]
+        self._set_active(next_id)
+        self._request_preview()
+        self._set_status("Deleted custom text layer", "normal")
+
+    def _template_initial_dir(self):
+        if self.media_path:
+            directory = os.path.dirname(os.path.abspath(self.media_path))
+            if os.path.isdir(directory):
+                return directory
+        return os.getcwd()
+
+    def _default_template_name(self):
+        if self.media_path:
+            return f"{Path(self.media_path).stem}.titlegui"
+        return "titlegui-template.titlegui"
+
+    def save_template(self):
+        self._on_layer_text_changed()
+        target = filedialog.asksaveasfilename(
+            parent=self.root,
+            title="Save TitleGUI Template",
+            initialdir=self._template_initial_dir(),
+            initialfile=self._default_template_name(),
+            defaultextension=".titlegui",
+            filetypes=[
+                ("TitleGUI template", "*.titlegui"),
+                ("JSON files", "*.json"),
+                ("All files", "*.*"),
+            ],
+        )
+        if not target:
+            self._set_status("Template save cancelled", "normal")
+            return
+        if not os.path.splitext(target)[1]:
+            target += ".titlegui"
+        payload = {
+            "app": "TitleGUI",
+            "version": 1,
+            "format": self.current_fmt,
+            "state": dict(self.state),
+            "text_layers": [dict(layer) for layer in self.text_layers],
+        }
+        tmp = None
+        try:
+            directory = os.path.dirname(os.path.abspath(target)) or "."
+            tmp = os.path.join(
+                directory, f".{Path(target).name}.{uuid.uuid4().hex}.tmp"
+            )
+            with open(tmp, "w", encoding="utf-8") as handle:
+                json.dump(payload, handle, indent=2, ensure_ascii=False)
+            os.replace(tmp, target)
+        except Exception as exc:
+            try:
+                if tmp and os.path.exists(tmp):
+                    os.remove(tmp)
+            except OSError:
+                pass
+            self._show_error("Save template failed", str(exc))
+            return
+        self._set_status(f"Saved TitleGUI template → {target}", "ok")
+
+    def load_template(self):
+        path = filedialog.askopenfilename(
+            parent=self.root,
+            title="Load TitleGUI Template",
+            initialdir=self._template_initial_dir(),
+            filetypes=[
+                ("TitleGUI template", "*.titlegui"),
+                ("JSON files", "*.json"),
+                ("All files", "*.*"),
+            ],
+        )
+        if not path:
+            self._set_status("Template load cancelled", "normal")
+            return
+        try:
+            with open(path, "r", encoding="utf-8") as handle:
+                payload = json.load(handle)
+        except Exception as exc:
+            self._show_error("Load template failed", str(exc))
+            return
+        if not isinstance(payload, dict) or not isinstance(payload.get("state"), dict):
+            self._show_error(
+                "Invalid template",
+                "The selected file is not a valid TitleGUI template.",
+            )
+            return
+        try:
+            new_state = self._sanitize_template_state(payload["state"])
+            new_layers = self._sanitize_template_layers(
+                payload.get("text_layers", [])
+            )
+        except Exception as exc:
+            self._show_error("Invalid template", str(exc))
+            return
+        self.state.clear()
+        self.state.update(new_state)
+        self.text_layers = new_layers
+        self.drag_mode = None
+        self.drag_layer_id = None
+        self.active = self.text_layers[-1]["id"] if self.text_layers else None
+        self._sync_vars_from_state()
+        self._refresh_field_limits()
+        self._update_slide_scale()
+        self._sync_layer_ui()
+        self._request_preview()
+        saved_fmt = payload.get("format")
+        suffix = ""
+        if saved_fmt in CANVAS and saved_fmt != self.current_fmt:
+            suffix = (
+                f" (saved for {ORIENT_LABEL[saved_fmt]}; placed on "
+                f"{ORIENT_LABEL[self.current_fmt]} canvas)"
+            )
+        self._set_status(f"Loaded TitleGUI template → {path}{suffix}", "ok")
+
+    def _sanitize_template_state(self, raw):
+        canvas_w, canvas_h = CANVAS[self.current_fmt]
+        state = {}
+        state.update(STYLE_DEFAULTS)
+        state.update(DEFAULTS[self.current_fmt])
+        state.update({key: "" for key in TEXT_KEYS})
+        numeric_keys = (
+            "badge_x",
+            "badge_y",
+            "badge_w",
+            "badge_h",
+            "badge_font",
+            "badge_border",
+            "badge_alpha",
+            "bar_y",
+            "bar_h",
+            "bar_alpha",
+            "title_size",
+            "subtitle_size",
+            "title_gap",
+            "title_top_pad",
+            "side_pad",
+        )
+        for key in numeric_keys:
+            low, high = FIELD_RANGES[key]
+            state[key] = clamp_int(raw.get(key, state[key]), low, high, state[key])
+        state["badge_w"] = clamp_int(state["badge_w"], 48, canvas_w, state["badge_w"])
+        state["badge_h"] = clamp_int(state["badge_h"], 32, canvas_h, state["badge_h"])
+        state["badge_x"] = clamp_int(
+            state["badge_x"],
+            0,
+            max(0, canvas_w - state["badge_w"]),
+            state["badge_x"],
+        )
+        state["badge_y"] = clamp_int(
+            state["badge_y"],
+            0,
+            max(0, canvas_h - state["badge_h"]),
+            state["badge_y"],
+        )
+        state["bar_h"] = clamp_int(state["bar_h"], 40, canvas_h, state["bar_h"])
+        state["bar_y"] = clamp_int(
+            state["bar_y"],
+            0,
+            max(0, canvas_h - state["bar_h"]),
+            state["bar_y"],
+        )
+        for key in (
+            "badge_bg_color",
+            "badge_border_color",
+            "badge_text_color",
+            "bar_bg_color",
+            "title_color",
+            "subtitle_color",
+        ):
+            state[key] = normalize_hex_color(raw.get(key, state[key]), state[key])
+        for key in TEXT_KEYS:
+            value = raw.get(key, state[key])
+            state[key] = "" if value is None else str(value)
+        align = str(raw.get("align", state["align"])).lower()
+        if align in {"left", "center", "right"}:
+            state["align"] = align
+        return state
+
+    def _sanitize_template_layers(self, raw):
+        if raw is None:
+            return []
+        if not isinstance(raw, list):
+            raise ValueError("Template text_layers must be a list.")
+        canvas_w, canvas_h = CANVAS[self.current_fmt]
+        default_family = default_font_family()
+        seen_ids = set()
+        layers = []
+        for item in raw:
+            if not isinstance(item, dict):
+                continue
+            layer_id = str(item.get("id", "") or "").strip()
+            if not layer_id or layer_id in {"badge", "bar"} or layer_id in seen_ids:
+                layer_id = f"txt-{uuid.uuid4().hex[:10]}"
+            seen_ids.add(layer_id)
+            font_size = clamp_int(
+                item.get("font_size", TEXT_LAYER_DEFAULTS["font_size"]),
+                8,
+                300,
+                64,
+            )
+            default_w = max(48, int(canvas_w * 0.72))
+            default_h = max(32, int(font_size * 2.4))
+            width = clamp_int(item.get("w", default_w), 48, canvas_w, default_w)
+            height = clamp_int(item.get("h", default_h), 32, canvas_h, default_h)
+            x = clamp_int(
+                item.get("x", (canvas_w - width) // 2),
+                0,
+                max(0, canvas_w - width),
+                (canvas_w - width) // 2,
+            )
+            y = clamp_int(
+                item.get("y", (canvas_h - height) // 2),
+                0,
+                max(0, canvas_h - height),
+                (canvas_h - height) // 2,
+            )
+            family = item.get("font_family", default_family)
+            if not isinstance(family, str) or not family.strip():
+                family = default_family
+            text_value = item.get("text", TEXT_LAYER_DEFAULTS["text"])
+            if text_value is None:
+                text_value = ""
+            elif not isinstance(text_value, str):
+                text_value = str(text_value)
+            align = str(item.get("align", "center")).lower()
+            if align not in {"left", "center", "right"}:
+                align = "center"
+            layers.append(
+                {
+                    "id": layer_id,
+                    "text": text_value,
+                    "x": x,
+                    "y": y,
+                    "w": width,
+                    "h": height,
+                    "font_family": family.strip(),
+                    "font_size": font_size,
+                    "color": normalize_hex_color(
+                        item.get("color", "#FFFFFF"), "#FFFFFF"
+                    ),
+                    "bold": coerce_bool(item.get("bold", False)),
+                    "italic": coerce_bool(item.get("italic", False)),
+                    "shadow": coerce_bool(item.get("shadow", True)),
+                    "outline": coerce_bool(item.get("outline", False)),
+                    "bg_enabled": coerce_bool(item.get("bg_enabled", False)),
+                    "bg_color": normalize_hex_color(
+                        item.get("bg_color", "#000000"), "#000000"
+                    ),
+                    "bg_opacity": clamp_int(item.get("bg_opacity", 70), 0, 100, 70),
+                    "rotation": clamp_int(item.get("rotation", 0), -180, 180, 0),
+                    "align": align,
+                }
+            )
+        return layers
+
     def _update_slide_scale(self):
         if self.slide_scale is None:
             return
@@ -1547,11 +2909,12 @@ class TitleGuiApp:
         self._enforce_geometry()
         self._sync_vars_from_state()
         self._refresh_field_limits()
-        self.active = None
+        self._set_active(None)
         self.drag_mode = None
+        self.drag_layer_id = None
         self._request_preview()
         self._set_status(
-            f"Layout reset to the {ORIENT_LABEL[self.current_fmt]} preset — text, colours and opacity kept",
+            f"Quick badge and bar reset to the {ORIENT_LABEL[self.current_fmt]} preset — custom layers, text, colours and opacity kept",
             "normal",
         )
 
@@ -1572,10 +2935,12 @@ class TitleGuiApp:
         self.current_fmt = new_fmt
         self._apply_layout_defaults()
         self._enforce_geometry()
+        self._clamp_text_layers()
         self._sync_vars_from_state()
         self._refresh_field_limits()
-        self.active = None
+        self._set_active(None)
         self.drag_mode = None
+        self.drag_layer_id = None
         self._update_header()
         self._update_info_label()
         if self.media_kind == "video":
@@ -1792,7 +3157,13 @@ class TitleGuiApp:
             self.preview_base = self.base_full.resize((pw, ph), Image.Resampling.LANCZOS)
             self.preview_base_src = self.base_full
             self.preview_base_dims = (pw, ph)
-        rendered = render_title(self.preview_base, self.state, self.current_fmt, self.preview_scale)
+        rendered = render_title(
+            self.preview_base,
+            self.state,
+            self.current_fmt,
+            self.preview_scale,
+            self.text_layers,
+        )
         try:
             photo = ImageTk.PhotoImage(rendered)
         except Exception:
@@ -1805,6 +3176,14 @@ class TitleGuiApp:
 
     def _draw_overlays(self, ox, oy, pw, ph):
         canvas = self.preview_canvas
+        layer = self._selected_text_layer()
+        if layer is not None:
+            lx0, ly0, lx1, ly1 = self._layer_screen_rect(layer)
+            canvas.create_rectangle(
+                lx0, ly0, lx1, ly1, outline=ACCENT, width=2, dash=(6, 4)
+            )
+            self._draw_overlay_handles(canvas, lx0, ly0, lx1, ly1)
+            return
         scale = self.preview_scale
         state = self.state
         bx0 = ox + state["badge_x"] * scale
@@ -1827,8 +3206,11 @@ class TitleGuiApp:
                 width=2,
                 dash=(6, 4),
             )
+        self._draw_overlay_handles(canvas, bx0, by0, bx1, by1)
+
+    def _draw_overlay_handles(self, canvas, x0, y0, x1, y1):
         handle = 4
-        for hx, hy in ((bx0, by0), (bx1, by0), (bx0, by1), (bx1, by1)):
+        for hx, hy in ((x0, y0), (x1, y0), (x0, y1), (x1, y1)):
             canvas.create_rectangle(
                 hx - handle - 1,
                 hy - handle - 1,
@@ -1847,6 +3229,15 @@ class TitleGuiApp:
                 outline="",
             )
 
+    def _layer_screen_rect(self, layer):
+        ox, oy, _pw, _ph = self.preview_rect
+        scale = self.preview_scale
+        x0 = ox + layer["x"] * scale
+        y0 = oy + layer["y"] * scale
+        x1 = ox + (layer["x"] + layer["w"]) * scale
+        y1 = oy + (layer["y"] + layer["h"]) * scale
+        return x0, y0, x1, y1
+
     def _to_full_coords(self, sx, sy):
         ox, oy, _pw, _ph = self.preview_rect
         if self.preview_scale <= 0:
@@ -1862,15 +3253,12 @@ class TitleGuiApp:
         by1 = oy + (self.state["badge_y"] + self.state["badge_h"]) * scale
         return bx0, by0, bx1, by1
 
-    def _hit_corner(self, sx, sy):
-        if self.base_full is None:
-            return None
-        bx0, by0, bx1, by1 = self._badge_screen_geometry()
+    def _hit_rect_corner(self, sx, sy, x0, y0, x1, y1):
         corners = {
-            "top_left": (bx0, by0),
-            "top_right": (bx1, by0),
-            "bottom_left": (bx0, by1),
-            "bottom_right": (bx1, by1),
+            "top_left": (x0, y0),
+            "top_right": (x1, y0),
+            "bottom_left": (x0, y1),
+            "bottom_right": (x1, y1),
         }
         best = None
         best_dist = 10.5
@@ -1881,12 +3269,37 @@ class TitleGuiApp:
                 best = name
         return best
 
+    def _hit_corner(self, sx, sy):
+        if self.base_full is None:
+            return None
+        bx0, by0, bx1, by1 = self._badge_screen_geometry()
+        return self._hit_rect_corner(sx, sy, bx0, by0, bx1, by1)
+
+    def _hit_layer_corner(self, layer, sx, sy):
+        x0, y0, x1, y1 = self._layer_screen_rect(layer)
+        return self._hit_rect_corner(sx, sy, x0, y0, x1, y1)
+
+    def _hit_custom_layer(self, fx, fy):
+        for layer in reversed(self.text_layers):
+            if (
+                layer["x"] <= fx <= layer["x"] + layer["w"]
+                and layer["y"] <= fy <= layer["y"] + layer["h"]
+            ):
+                return layer
+        return None
+
     def _set_cursor(self, name):
-        if name == self.cursor_name:
+        mapped = {
+            "top_left": "top_left_corner",
+            "top_right": "top_right_corner",
+            "bottom_left": "bottom_left_corner",
+            "bottom_right": "bottom_right_corner",
+        }.get(name, name)
+        if mapped == self.cursor_name:
             return
         try:
-            self.preview_canvas.configure(cursor=name)
-            self.cursor_name = name
+            self.preview_canvas.configure(cursor=mapped)
+            self.cursor_name = mapped
         except tk.TclError:
             try:
                 self.preview_canvas.configure(cursor="")
@@ -1900,12 +3313,44 @@ class TitleGuiApp:
             return
         sx, sy = float(event.x), float(event.y)
         fx, fy = self._to_full_coords(sx, sy)
+        selected_layer = self._selected_text_layer()
+        if selected_layer is not None:
+            corner = self._hit_layer_corner(selected_layer, sx, sy)
+            if corner is not None:
+                self.drag_mode = "layer_resize"
+                self.drag_corner = corner
+                self.drag_layer_id = selected_layer["id"]
+                self.drag_origin = (fx, fy)
+                self.drag_start = {
+                    "x": selected_layer["x"],
+                    "y": selected_layer["y"],
+                    "w": selected_layer["w"],
+                    "h": selected_layer["h"],
+                }
+                self._refresh_preview()
+                return
+        hit_layer = self._hit_custom_layer(fx, fy)
+        if hit_layer is not None:
+            self._set_active(hit_layer["id"])
+            self.drag_mode = "move_layer"
+            self.drag_layer_id = hit_layer["id"]
+            self.drag_origin = (fx, fy)
+            self.drag_start = {
+                "x": hit_layer["x"],
+                "y": hit_layer["y"],
+                "w": hit_layer["w"],
+                "h": hit_layer["h"],
+            }
+            self._set_cursor("fleur")
+            self._refresh_preview()
+            return
         corner = self._hit_corner(sx, sy)
         state = self.state
         if corner is not None:
-            self.active = "badge"
+            self._set_active("badge")
             self.drag_mode = "resize"
             self.drag_corner = corner
+            self.drag_layer_id = None
             self.drag_origin = (fx, fy)
             self.drag_start = {
                 "x": state["badge_x"],
@@ -1919,8 +3364,9 @@ class TitleGuiApp:
             state["badge_x"] <= fx <= state["badge_x"] + state["badge_w"]
             and state["badge_y"] <= fy <= state["badge_y"] + state["badge_h"]
         ):
-            self.active = "badge"
+            self._set_active("badge")
             self.drag_mode = "move_badge"
+            self.drag_layer_id = None
             self.drag_origin = (fx, fy)
             self.drag_start = {
                 "x": state["badge_x"],
@@ -1932,15 +3378,17 @@ class TitleGuiApp:
             self._refresh_preview()
             return
         if state["bar_y"] <= fy <= state["bar_y"] + state["bar_h"]:
-            self.active = "bar"
+            self._set_active("bar")
             self.drag_mode = "move_bar"
+            self.drag_layer_id = None
             self.drag_origin = (fx, fy)
             self.drag_start = {"y": state["bar_y"]}
             self._set_cursor("sb_v_double_arrow")
             self._refresh_preview()
             return
-        self.active = None
+        self._set_active(None)
         self.drag_mode = None
+        self.drag_layer_id = None
         self._set_cursor("")
         self._refresh_preview()
 
@@ -1955,6 +3403,56 @@ class TitleGuiApp:
         canvas_w, canvas_h = CANVAS[self.current_fmt]
         state = self.state
         changed = False
+        if self.drag_mode in {"move_layer", "layer_resize"}:
+            layer = self._find_text_layer(self.drag_layer_id)
+            if layer is None:
+                return
+            start = self.drag_start
+            if self.drag_mode == "move_layer":
+                max_x = max(0, canvas_w - start["w"])
+                max_y = max(0, canvas_h - start["h"])
+                new_x = int(round(max(0, min(max_x, start["x"] + dx))))
+                new_y = int(round(max(0, min(max_y, start["y"] + dy))))
+                if new_x != layer["x"] or new_y != layer["y"]:
+                    layer["x"] = new_x
+                    layer["y"] = new_y
+                    self._sync_layer_num_vars(layer, {"x", "y"})
+                    changed = True
+            else:
+                left = float(start["x"])
+                top = float(start["y"])
+                right = float(start["x"] + start["w"])
+                bottom = float(start["y"] + start["h"])
+                corner = self.drag_corner
+                if "left" in corner:
+                    left = max(0.0, min(right - 48.0, left + dx))
+                if "right" in corner:
+                    right = min(float(canvas_w), max(left + 48.0, right + dx))
+                if "top" in corner:
+                    top = max(0.0, min(bottom - 32.0, top + dy))
+                if "bottom" in corner:
+                    bottom = min(float(canvas_h), max(top + 32.0, bottom + dy))
+                new_x = int(round(left))
+                new_y = int(round(top))
+                new_w = max(48, int(round(right - left)))
+                new_h = max(32, int(round(bottom - top)))
+                if (
+                    new_x != layer["x"]
+                    or new_y != layer["y"]
+                    or new_w != layer["w"]
+                    or new_h != layer["h"]
+                ):
+                    layer["x"] = new_x
+                    layer["y"] = new_y
+                    layer["w"] = new_w
+                    layer["h"] = new_h
+                    self._enforce_layer_geometry(layer)
+                    self._sync_layer_num_vars(layer)
+                    self._refresh_layer_field_limits(layer)
+                    changed = True
+            if changed:
+                self._request_preview(delay=4)
+            return
         if self.drag_mode == "move_badge":
             start = self.drag_start
             max_x = max(0, canvas_w - start["w"])
@@ -2014,6 +3512,7 @@ class TitleGuiApp:
     def _on_preview_release(self, _event):
         if self.drag_mode is not None:
             self.drag_mode = None
+            self.drag_layer_id = None
             self.drag_origin = None
             self.drag_start = None
             self._on_preview_hover(_event)
@@ -2022,11 +3521,20 @@ class TitleGuiApp:
         if self.drag_mode is not None or self.base_full is None:
             return
         sx, sy = float(event.x), float(event.y)
+        selected_layer = self._selected_text_layer()
+        if selected_layer is not None:
+            corner = self._hit_layer_corner(selected_layer, sx, sy)
+            if corner is not None:
+                self._set_cursor(corner)
+                return
+        fx, fy = self._to_full_coords(sx, sy)
+        if self._hit_custom_layer(fx, fy) is not None:
+            self._set_cursor("fleur")
+            return
         corner = self._hit_corner(sx, sy)
         if corner is not None:
             self._set_cursor(corner)
             return
-        fx, fy = self._to_full_coords(sx, sy)
         state = self.state
         if (
             state["badge_x"] <= fx <= state["badge_x"] + state["badge_w"]
@@ -2064,7 +3572,7 @@ class TitleGuiApp:
             f"scale={width}:{height}:force_original_aspect_ratio=decrease,"
             f"pad={width}:{height}:(ow-iw)/2:(oh-ih)/2:color=black,setsar=1"
         )
-        cmd = ["ffmpeg", "-hide_banner", "-loglevel", "error", "-nostdin", "-y"]
+        cmd = [tool_path("ffmpeg"), "-hide_banner", "-loglevel", "error", "-nostdin", "-y"]
         if kind == "video":
             cmd += ["-ss", f"{ts:.6f}"]
         cmd += ["-i", path]
@@ -2213,14 +3721,16 @@ class TitleGuiApp:
         self.base_full = None
         self.base_key = None
         self.preview_base = None
-        self.active = None
         self.drag_mode = None
+        self.drag_layer_id = None
+        self._set_active(None)
         self._hide_rail()
         new_fmt = self._compute_effective_fmt()
         if new_fmt != self.current_fmt:
             self.current_fmt = new_fmt
             self._apply_layout_defaults()
             self._enforce_geometry()
+            self._clamp_text_layers()
             self._sync_vars_from_state()
             self._refresh_field_limits()
         self._update_header()
@@ -2260,8 +3770,9 @@ class TitleGuiApp:
         self.base_full = None
         self.base_key = None
         self.preview_base = None
-        self.active = None
         self.drag_mode = None
+        self.drag_layer_id = None
+        self._set_active(None)
         try:
             count = int(self.frame_count_var.get())
         except (TypeError, ValueError):
@@ -2275,6 +3786,7 @@ class TitleGuiApp:
             self.current_fmt = new_fmt
             self._apply_layout_defaults()
             self._enforce_geometry()
+            self._clamp_text_layers()
             self._sync_vars_from_state()
             self._refresh_field_limits()
         self._update_header()
@@ -2318,8 +3830,9 @@ class TitleGuiApp:
         self.base_full = None
         self.base_key = None
         self.preview_base = None
-        self.active = None
+        self._set_active(None)
         self.drag_mode = None
+        self.drag_layer_id = None
         self._thumb_pils = {}
         self._thumb_errors = {}
         self._frame_results = {}
@@ -2360,7 +3873,7 @@ class TitleGuiApp:
                         f"{key}.{uuid.uuid4().hex}.part.jpg",
                     )
                     cmd = [
-                        "ffmpeg",
+                        tool_path("ffmpeg"),
                         "-hide_banner",
                         "-loglevel",
                         "error",
@@ -2611,8 +4124,9 @@ class TitleGuiApp:
         if index < 0 or index >= len(self.video_timestamps):
             return
         self.selected_frame = index
-        self.active = None
+        self._set_active(None)
         self.drag_mode = None
+        self.drag_layer_id = None
         self.base_job_id += 1
         if self._base_cancel is not None:
             self._base_cancel.set()
@@ -2753,6 +4267,7 @@ class TitleGuiApp:
         return f"{stem}_title.png"
 
     def export_png(self):
+        self._on_layer_text_changed()
         if self.base_full is None:
             self._set_status("Nothing to export yet — open an image or select a video frame", "normal")
             return
@@ -2775,13 +4290,14 @@ class TitleGuiApp:
         job_id = self.export_job_id
         base = self.base_full
         state = dict(self.state)
+        layers = [dict(layer) for layer in self.text_layers]
         fmt = self.current_fmt
         self._set_export_enabled(False)
         self._set_status(f"Exporting {Path(target).name}…", "normal")
 
         def work():
             try:
-                rendered = render_title(base, state, fmt, 1.0)
+                rendered = render_title(base, state, fmt, 1.0, layers)
                 directory = os.path.dirname(os.path.abspath(target)) or "."
                 tmp = os.path.join(
                     directory, f".{Path(target).name}.{uuid.uuid4().hex}.tmp.png"
@@ -2858,6 +4374,10 @@ def main():
         if arg in ("-h", "--help"):
             print("Usage: titlegui [MEDIA]")
             print("Open an image or MP4 video in the TitleGUI editor.")
+            print("  -V, --version  Show version and exit")
+            return 0
+        if arg in ("-V", "--version"):
+            print(f"TitleGUI {__version__}")
             return 0
         if initial is None:
             initial = arg

@@ -3,8 +3,13 @@ __pycache__/
 *.pyc
 .venv/
 venv/
+.build/
+dist/
+build/
+*.spec
 
 *.png
+!assets/titlegui.png
 *.jpg
 *.jpeg
 *.webp
