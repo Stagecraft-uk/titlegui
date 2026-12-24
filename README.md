@@ -32,6 +32,6 @@ python titlegui.py
 
 ## License & Credits
 
-Released open-source under the [MIT License](LICENSE) by Stagecraft (`@StageCraft-UK`) / AKADATA LIMITED.
+Licensed under the [Business Source License 1.1](LICENSE) by AKADATA LIMITED / Stagecraft (`@StageCraft-UK`). Each version becomes GNU GPL-2.0-or-later four years after it is first made publicly available. For alternative licensing arrangements, contact AKADATA LIMITED via [akadata.co.uk](https://www.akadata.co.uk/).
 
 Be true to yourself, love everyone, and go make something wonderful! 🐸🎶
