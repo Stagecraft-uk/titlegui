@@ -27,7 +27,7 @@ chmod +x TitleGUI-1.1.0-linux-x86_64
 ./TitleGUI-1.1.0-linux-x86_64 [MEDIA]
 ```
 
-No Python install, Pillow install, font setup, or system FFmpeg is required. The executable bundles Python/Tk, Pillow, Noto Sans fonts, plus static `ffmpeg` and `ffprobe`; a Linux desktop with X11 or XWayland is required.
+No Python install, Pillow install, font setup, or system FFmpeg is required. The executable bundles a portable Python 3.12/Tk 9 runtime, Pillow, Noto Sans fonts, plus static `ffmpeg` and `ffprobe`. It targets glibc 2.17 or newer (for example Ubuntu 16.04+, Debian 9+ and RHEL 7+) and needs a Linux desktop with X11 or XWayland.
 
 ## Quick Start (from source)
 

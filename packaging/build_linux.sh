@@ -2,11 +2,21 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-PYTHON="${PYTHON:-python3}"
 BUILD_ROOT="${TITLEGUI_BUILD_ROOT:-$ROOT/.build/linux-x86_64}"
+
 FFMPEG_VERSION="7.0.2"
 FFMPEG_URL="https://johnvansickle.com/ffmpeg/releases/ffmpeg-${FFMPEG_VERSION}-amd64-static.tar.xz"
-FFMPEG_SHA256="${FFMPEG_SHA256:-abda8d77ce8309141f83ab8edf0596834087c52467f6badf376a6a2a4c87cf67}"
+FFMPEG_SHA256="abda8d77ce8309141f83ab8edf0596834087c52467f6badf376a6a2a4c87cf67"
+
+PORTABLE_PYTHON_VERSION="3.12.16"
+PORTABLE_PYTHON_RELEASE="20261215"
+PORTABLE_PYTHON_URL="https://github.com/astral-sh/python-build-standalone/releases/download/${PORTABLE_PYTHON_RELEASE}/cpython-${PORTABLE_PYTHON_VERSION}+${PORTABLE_PYTHON_RELEASE}-x86_64-unknown-linux-gnu-install_only_stripped.tar.gz"
+PORTABLE_PYTHON_SHA256="482ab7e324d42b0701f9ae88a8a86e9591b84a9a89d69e91d760796474609aad"
+
+PILLOW_VERSION="10.4.0"
+PILLOW_WHEEL_NAME="pillow-${PILLOW_VERSION}-cp312-cp312-manylinux_2_17_x86_64.manylinux2014_x86_64.whl"
+PILLOW_WHEEL_SHA256="bf2342ac639c4cf38799a44950bbc2dfcb685f052b9e262f446482afaf4bffca"
+
 PYINSTALLER_VERSION="6.22.3"
 
 if [[ "$(uname -s)" != "Linux" || "$(uname -m)" != "x86_64" ]]; then
@@ -14,7 +24,7 @@ if [[ "$(uname -s)" != "Linux" || "$(uname -m)" != "x86_64" ]]; then
     exit 1
 fi
 
-VERSION="$("$PYTHON" - "$ROOT/titlegui.py" <<'PY'
+VERSION="$(python3 - "$ROOT/titlegui.py" <<'PY'
 import ast
 import sys
 module = ast.parse(open(sys.argv[1], encoding="utf-8").read())
@@ -28,9 +38,9 @@ raise SystemExit("__version__ not found")
 PY
 )"
 
-mkdir -p "$BUILD_ROOT/downloads" "$BUILD_ROOT/ffmpeg" "$BUILD_ROOT/dist"
-ARCHIVE="$BUILD_ROOT/downloads/ffmpeg-${FFMPEG_VERSION}-amd64-static.tar.xz"
+mkdir -p "$BUILD_ROOT/downloads" "$BUILD_ROOT/ffmpeg" "$BUILD_ROOT/portable-python" "$BUILD_ROOT/dist"
 
+ARCHIVE="$BUILD_ROOT/downloads/ffmpeg-${FFMPEG_VERSION}-amd64-static.tar.xz"
 if [[ ! -f "$ARCHIVE" ]]; then
     curl -fL --retry 3 --output "$ARCHIVE" "$FFMPEG_URL"
 fi
@@ -40,12 +50,39 @@ if [[ ! -x "$BUILD_ROOT/ffmpeg/ffmpeg" || ! -x "$BUILD_ROOT/ffmpeg/ffprobe" ]]; 
     tar -xJf "$ARCHIVE" -C "$BUILD_ROOT/ffmpeg" --strip-components=1
 fi
 
-if [[ ! -x "$BUILD_ROOT/venv/bin/python" ]]; then
-    "$PYTHON" -m venv "$BUILD_ROOT/venv"
+PYTHON_ARCHIVE="$BUILD_ROOT/downloads/cpython-${PORTABLE_PYTHON_VERSION}-${PORTABLE_PYTHON_RELEASE}-x86_64-linux-gnu-install_only_stripped.tar.gz"
+if [[ ! -f "$PYTHON_ARCHIVE" ]]; then
+    curl -fL --retry 3 --output "$PYTHON_ARCHIVE" "$PORTABLE_PYTHON_URL"
 fi
-"$BUILD_ROOT/venv/bin/python" -m pip install --quiet --upgrade pip
-"$BUILD_ROOT/venv/bin/python" -m pip install --quiet \
-    -r "$ROOT/requirements.txt" "pyinstaller==$PYINSTALLER_VERSION"
+printf '%s  %s\n' "$PORTABLE_PYTHON_SHA256" "$PYTHON_ARCHIVE" | sha256sum --check -
+
+if [[ ! -x "$BUILD_ROOT/portable-python/bin/python3.12" ]]; then
+    tar -xzf "$PYTHON_ARCHIVE" -C "$BUILD_ROOT/portable-python" --strip-components=1
+fi
+
+WHEEL_DIR="$BUILD_ROOT/downloads/pillow-${PILLOW_VERSION}"
+mkdir -p "$WHEEL_DIR"
+PILLOW_WHEEL="$WHEEL_DIR/$PILLOW_WHEEL_NAME"
+if [[ ! -f "$PILLOW_WHEEL" ]]; then
+    "$BUILD_ROOT/portable-python/bin/python3.12" -m pip download \
+        --quiet \
+        --only-binary=:all: \
+        --no-deps \
+        --platform manylinux2014_x86_64 \
+        --python-version 3.12 \
+        --implementation cp \
+        --abi cp312 \
+        --dest "$WHEEL_DIR" \
+        "Pillow==$PILLOW_VERSION"
+fi
+printf '%s  %s\n' "$PILLOW_WHEEL_SHA256" "$PILLOW_WHEEL" | sha256sum --check -
+
+VENV="$BUILD_ROOT/venv-portable"
+rm -rf "$VENV"
+"$BUILD_ROOT/portable-python/bin/python3.12" -m venv "$VENV"
+"$VENV/bin/python" -m pip install --quiet --upgrade pip
+"$VENV/bin/python" -m pip install --quiet --no-deps "$PILLOW_WHEEL"
+"$VENV/bin/python" -m pip install --quiet "pyinstaller==$PYINSTALLER_VERSION"
 
 ARGS=(
     --noconfirm
@@ -71,7 +108,7 @@ ARGS=(
     "$ROOT/titlegui.py"
 )
 
-"$BUILD_ROOT/venv/bin/pyinstaller" "${ARGS[@]}"
+"$VENV/bin/pyinstaller" "${ARGS[@]}"
 
 mkdir -p "$ROOT/dist"
 OUTPUT="$ROOT/dist/TitleGUI-${VERSION}-linux-x86_64"

@@ -29,8 +29,10 @@ separate executable programs bundled alongside TitleGUI.
 
 ## Python, Tcl/Tk and Pillow
 
-The standalone executable includes a Python 3.14 runtime, Tcl/Tk 8.6 and
-Pillow 13.0.0 to run the graphical application.
+The standalone executable includes a portable Python 3.12 runtime, Tcl/Tk 9.0
+and Pillow 10.4.0 to run the graphical application. The Python runtime is the
+`python-build-standalone` distribution from Astral:
+https://github.com/astral-sh/python-build-standalone
 
 - Python: PSF License Agreement — https://docs.python.org/3/license.html
 - Tcl/Tk: Tcl/Tk License — https://www.tcl-lang.org/software/tcltk/license.html
