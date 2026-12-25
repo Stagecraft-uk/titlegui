@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 from .ffmpeg import MediaToolError, resolve_tool, run_command, run_json
 from .hardware import AccelerationSelection, select_hardware_backend
 from .models import MediaInfo, MediaKind, MediaRef, MediaRole, media_kind_for_path

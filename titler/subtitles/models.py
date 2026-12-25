@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Typed subtitle models with karaoke word timings and legacy migration."""
 
 from __future__ import annotations

@@ -1,11 +1,11 @@
 # Maintainer: Stagecraft / AKADATA
 pkgname=titler
-pkgver=2.0.0
+pkgver=2.0.0.dev0
 pkgrel=1
 pkgdesc="Cross-platform image and video titling studio with Qt 6 and native media processing"
 arch=('x86_64' 'aarch64')
 url="https://github.com/stagecraft-uk/titlegui"
-license=('BSL-1.1')
+license=('GPL-3.0-or-later')
 depends=('python' 'pyside6' 'python-pillow' 'ffmpeg' 'mpv' 'fontconfig')
 optdepends=(
   'python-numpy: optional AI model tooling and ONNX background removal'

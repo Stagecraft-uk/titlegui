@@ -1,6 +1,6 @@
 # Licensing review (report only; repository licence unchanged)
 
-This report records dependency facts before any licence decision. **Do not change `LICENSE` until Andrew approves.** Titler currently remains under the Business Source License 1.1 in this branch.
+Titler is now licensed under **GPL-3.0-or-later** by operator approval. This report records the dependency facts and obligations behind that decision.
 
 ## Installed dependency facts (Arch Linux, 2026-12-25)
 
@@ -31,4 +31,4 @@ This report records dependency facts before any licence decision. **Do not chang
 
 **MIT would only be advisable if all GPL components are kept strictly as separate executables and never bundled or linked** (using an LGPL build of libmpv/Qt and a non-GPL FFmpeg), with full dependency notices. Under the current Arch and standalone reality, MIT is higher risk without changing those components.
 
-No repository licence change has been made pending approval.
+The repository `LICENSE`, packaging metadata, README and source SPDX headers now declare GPL-3.0-or-later. Third-party notices are preserved in `THIRD_PARTY_NOTICES.md` and `assets/fonts/OFL.txt`.

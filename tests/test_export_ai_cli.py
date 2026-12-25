@@ -23,6 +23,7 @@ from titler.export.encoder import (
     ExportSettings,
     ExportSourceError,
     build_export_command,
+    build_video_filters,
     run_export,
 )
 from titler.mcp.server import MCPToolServer
@@ -192,3 +193,63 @@ def test_cli_info_migrate_capabilities_and_proxy(tmp_path: Path, sample_video: P
     assert cli_main(["cache", "stats", "--cache-dir", str(cache_dir)]) == 0
     stats = json.loads(capsys.readouterr().out)
     assert stats["entries"] >= 1
+
+
+def test_export_presets_reframe_sharpen_and_youtube_defaults() -> None:
+    from titler.export.encoder import EXPORT_PRESETS, FPS_OPTIONS, preset
+    from titler.render.models import Reframe, ReframeKeyframe
+
+    assert set(EXPORT_PRESETS) >= {
+        "original", "youtube", "1080p", "1440p", "4k", "8k",
+        "portrait_1080p", "landscape_1080p", "square_1080p", "custom",
+    }
+    assert FPS_OPTIONS == ("original", "25", "30", "50", "60")
+    youtube = preset("youtube")
+    assert youtube.video_codec == "libx264"
+    assert youtube.profile == "high"
+    assert youtube.pixel_format == "yuv420p"
+    assert youtube.crf == 18
+    assert youtube.fps is None
+    assert youtube.audio_mode == "aac"
+    assert youtube.audio_bitrate == "384k"
+    assert youtube.audio_channels == 2
+    assert youtube.audio_sample_rate == 48000
+    assert youtube.faststart is True
+    assert youtube.burn_in_subtitles is False
+    assert (youtube.color_primaries, youtube.color_trc, youtube.colorspace) == ("bt709", "bt709", "bt709")
+    cmd = build_export_command(MediaRef("/media/source.mp4"), youtube, "/tmp/youtube.mp4")
+    assert "-r" not in cmd
+    assert "-profile:v" in cmd and cmd[cmd.index("-profile:v") + 1] == "high"
+    assert "-crf" in cmd and cmd[cmd.index("-crf") + 1] == "18"
+    assert "-b:a" in cmd and cmd[cmd.index("-b:a") + 1] == "384k"
+    assert "-ac" in cmd and cmd[cmd.index("-ac") + 1] == "2"
+    assert "-ar" in cmd and cmd[cmd.index("-ar") + 1] == "48000"
+    assert "-movflags" in cmd and cmd[cmd.index("-movflags") + 1] == "+faststart"
+    for name in ("1080p", "1440p", "4k", "8k", "portrait_1080p", "square_1080p"):
+        item = preset(name)
+        assert item.width > 0 and item.height > 0
+    static = ExportSettings(
+        width=1920,
+        height=1080,
+        sharpen=0.8,
+        reframe=Reframe(scale=1.5, center_x=0.4, center_y=0.6),
+    )
+    filters = build_video_filters(static)
+    assert filters[0].startswith("crop=w='iw/(1.50000000)'")
+    assert "scale=1920:1080:flags=lanczos,setsar=1" in filters[0]
+    assert filters[1] == "unsharp=5:5:0.8000:3:3"
+    keyed = ExportSettings(
+        width=640,
+        height=360,
+        reframe=Reframe(keyframes=[ReframeKeyframe(0.0, 1.0, 0.5, 0.5), ReframeKeyframe(1.0, 1.5, 0.4, 0.4)]),
+    )
+    kf_filters = build_video_filters(keyed)
+    assert kf_filters[0].startswith("zoompan=z=")
+    assert "s=640x360" in kf_filters[0]
+    assert "fps=25.000000" in kf_filters[0]
+    hardware = ExportSettings(video_codec="libx264", encoder_override="nvenc")
+    assert "h264_nvenc" in build_export_command(MediaRef("/media/source.mp4"), hardware, "/tmp/hw.mp4")
+    bitrate = ExportSettings(bitrate_kbps=12000)
+    br_cmd = build_export_command(MediaRef("/media/source.mp4"), bitrate, "/tmp/br.mp4")
+    assert "-b:v" in br_cmd and br_cmd[br_cmd.index("-b:v") + 1] == "12000k"
+    assert "-crf" not in br_cmd

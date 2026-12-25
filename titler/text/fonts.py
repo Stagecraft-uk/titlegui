@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Font discovery and curved-text geometry without GUI dependencies."""
 
 from __future__ import annotations

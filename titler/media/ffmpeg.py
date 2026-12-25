@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 """FFmpeg/ffprobe tool resolution and command helpers.
 
 No Python video processing is performed here; native FFmpeg executables are

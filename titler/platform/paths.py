@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Filesystem locations and environment configuration for Titler.
 
 Only ``TITLER_*`` environment variables are recognised. Existing TitleGUI

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Provider-based AI subsystem.
 
 AI is optional: Titler runs without any provider, model, network or key. A
@@ -163,6 +164,7 @@ class CommandSpec:
     handler: Callable[[dict[str, Any], CommandContext], Any]
     destructive: bool = False
     requires_confirmation: bool = False
+    record_history: bool = True
 
 
 @dataclass(frozen=True)
@@ -247,7 +249,7 @@ class CommandRegistry:
                 f"Command {name} requires explicit user confirmation"
             )
         snapshot = None
-        if ctx.history is not None and ctx.snapshot_factory is not None:
+        if spec.record_history and ctx.history is not None and ctx.snapshot_factory is not None:
             snapshot = ctx.snapshot_factory()
         result = spec.handler(args, ctx)
         undo_recorded = False

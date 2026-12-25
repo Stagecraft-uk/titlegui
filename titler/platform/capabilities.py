@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Runtime platform and native-tool capability discovery.
 
 Discovery is intentionally read-only and lightweight: it never allocates

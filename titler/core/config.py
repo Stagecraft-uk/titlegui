@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Persistent application settings.
 
 The settings file holds application preferences only. Project content is

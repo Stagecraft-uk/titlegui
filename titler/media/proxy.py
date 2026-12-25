@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Persistent, seek-friendly preview proxy generation and source mapping.
 
 Proxies are real encoded movies stored under the persistent cache, keyed by

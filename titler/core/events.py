@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Thread-safe application event bus independent of any GUI toolkit."""
 
 from __future__ import annotations

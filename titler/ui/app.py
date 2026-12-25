@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Qt 6 desktop interface for Titler.
 
 The interface is a thin layer over the library modules: project state,
@@ -8,8 +9,11 @@ media probing, proxy generation and playback are all owned by
 from __future__ import annotations
 
 import concurrent.futures
+import copy
 import os
 import sys
+import threading
+import uuid
 from pathlib import Path
 from typing import Any
 
@@ -18,24 +22,37 @@ from ..ai.provider import CommandRegistry
 from ..core.config import PreviewQuality, Settings, load_settings, save_settings
 from ..core.events import EventBus
 from ..core.project import Project, WorkspaceProject, migrate_legacy_file
-from ..media.models import MediaInfo, MediaKind
+from ..export.encoder import (
+    CODEC_OPTIONS,
+    EXPORT_PRESETS,
+    ExportProgress,
+    ExportSettings,
+    ExportSourceError,
+    FPS_OPTIONS,
+    build_export_command,
+    preset as export_preset,
+    run_export,
+)
+from ..media.models import MediaInfo, MediaKind, MediaRef, MediaRole
 from ..media.probe import probe_media
 from ..media.proxy import ProxyManager, ProxyProgress
 from ..media.proxy import ProxyResult
 from ..platform.capabilities import discover_capabilities
 from ..platform.paths import AppPaths
 from ..playback.engine import PlaybackEngine, PlaybackState
-from ..playback.libmpv import PlaybackFrame
-from ..render.models import LayerSpec, RenderDocument
+from ..playback.libmpv import LibMpvBackend, PlaybackFrame
+from ..render.models import LayerSpec, Reframe, ReframeKeyframe, RenderDocument
 from ..subtitles.formats import parse_srt, to_ass, to_srt, to_webvtt
 from ..subtitles.models import SubtitleCue
 from ..timeline.models import Timeline
 
 QT_AVAILABLE = False
+GL_AVAILABLE = False
 QT_IMPORT_ERROR = ""
 try:
     from PySide6 import QtCore, QtGui, QtWidgets
     from PySide6.QtCore import QPointF, QRectF, QSize, Qt, QTimer, Signal
+    from PySide6.QtOpenGLWidgets import QOpenGLWidget
     from PySide6.QtGui import QAction, QColor, QFont, QImage, QKeySequence, QPainter, QPen
     from PySide6.QtWidgets import (
         QApplication,
@@ -44,6 +61,7 @@ try:
         QComboBox,
         QDialog,
         QDockWidget,
+        QDoubleSpinBox,
         QFileDialog,
         QFormLayout,
         QHBoxLayout,
@@ -52,6 +70,7 @@ try:
         QListWidget,
         QMainWindow,
         QMessageBox,
+        QProgressDialog,
         QPushButton,
         QSpinBox,
         QSplitter,
@@ -64,6 +83,7 @@ try:
     )
 
     QT_AVAILABLE = True
+    GL_AVAILABLE = True
 except ImportError as exc:
     QT_IMPORT_ERROR = str(exc)
 
@@ -146,6 +166,95 @@ if QT_AVAILABLE:
                         Qt.AlignmentFlag.AlignCenter | Qt.TextFlag.TextWordWrap,
                         layer.text,
                     )
+
+        def mouseDoubleClickEvent(self, event: QtGui.QMouseEvent) -> None:  # noqa: N802
+            self.doubleClicked.emit()
+            super().mouseDoubleClickEvent(event)
+
+    class OpenGLPreviewWidget(QOpenGLWidget):
+        doubleClicked = Signal()
+        glFailed = Signal(str)
+        glReady = Signal()
+        uses_gpu = True
+
+        def __init__(self, bridge: "PlaybackBridge", parent: QWidget | None = None) -> None:
+            super().__init__(parent)
+            self._bridge = bridge
+            self._gl_ok = False
+            self._failed = False
+            self._image: QImage | None = None
+            self._layers: list[LayerSpec] = []
+            self._time = 0.0
+            self.setMinimumSize(320, 180)
+            self.setSizePolicy(QtWidgets.QSizePolicy.Policy.Expanding, QtWidgets.QSizePolicy.Policy.Expanding)
+            self.setUpdateBehavior(QOpenGLWidget.UpdateBehavior.PartialUpdate)
+
+        def initializeGL(self) -> None:  # noqa: N802
+            context = QtGui.QOpenGLContext.currentContext()
+            if context is None:
+                self._fail("No current OpenGL context")
+                return
+            try:
+                self._bridge.attach_gl_backend(
+                    lambda name: context.getProcAddress(name)
+                )
+                self._gl_ok = True
+                self.glReady.emit()
+            except Exception as exc:
+                self._fail(str(exc))
+
+        def _fail(self, message: str) -> None:
+            if self._failed:
+                return
+            self._failed = True
+            self._gl_ok = False
+            self.glFailed.emit(message)
+
+        def set_frame(self, frame: PlaybackFrame) -> None:
+            return None
+
+        def set_image(self, image: QImage) -> None:
+            self._image = image.copy() if not image.isNull() else None
+            self.update()
+
+        def set_overlays(self, layers: list[LayerSpec], seconds: float) -> None:
+            self._layers = list(layers)
+            self._time = float(seconds)
+            self.update()
+
+        def paintGL(self) -> None:  # noqa: N802
+            if self._image is not None and not self._image.isNull():
+                painter = QPainter(self)
+                painter.fillRect(self.rect(), QColor("#080d12"))
+                image_size = self._image.size()
+                scale = min(self.width() / max(1, image_size.width()), self.height() / max(1, image_size.height()))
+                draw_w = max(1, int(image_size.width() * scale))
+                draw_h = max(1, int(image_size.height() * scale))
+                painter.drawImage(
+                    QRectF(
+                        (self.width() - draw_w) / 2,
+                        (self.height() - draw_h) / 2,
+                        draw_w,
+                        draw_h,
+                    ),
+                    self._image,
+                )
+                return
+            if not self._gl_ok or not self._bridge.engine._opened:
+                painter = QPainter(self)
+                painter.fillRect(self.rect(), QColor("#080d12"))
+                painter.setPen(QColor("#8494a6"))
+                painter.drawText(self.rect(), Qt.AlignmentFlag.AlignCenter, "Open an image or video to begin")
+                return
+            dpr = self.devicePixelRatioF()
+            width = max(1, int(self.width() * dpr))
+            height = max(1, int(self.height() * dpr))
+            try:
+                self._bridge.engine.render_gl(
+                    self.defaultFramebufferObject(), width, height, flip_y=True
+                )
+            except Exception as exc:
+                self._fail(str(exc))
 
         def mouseDoubleClickEvent(self, event: QtGui.QMouseEvent) -> None:  # noqa: N802
             self.doubleClicked.emit()
@@ -254,7 +363,7 @@ if QT_AVAILABLE:
                 audio_output=os.environ.get("TITLER_AUDIO_OUTPUT", "auto"),
             )
             self.proxy_manager = ProxyManager(
-                paths.proxies_dir,
+                paths.cache_dir,
                 gop=settings.proxy_gop,
                 preset=settings.proxy_preset,
                 crf=settings.proxy_crf,
@@ -265,12 +374,15 @@ if QT_AVAILABLE:
             )
             self._generation = 0
             self._closed = False
+            self._gl_attached = False
+            self.playback_source = ""
 
         def open_media(self, source: str) -> None:
             if self._closed:
                 return
             self._generation += 1
             generation = self._generation
+            self.playback_source = str(Path(source).expanduser())
             self.busyChanged.emit(True)
             self._executor.submit(self._open_worker, generation, str(Path(source).expanduser()))
 
@@ -327,11 +439,293 @@ if QT_AVAILABLE:
                 self.engine.pause()
                 self.engine.seek(0.0)
 
+        def attach_gl_backend(self, proc_address_getter) -> None:
+            if self._gl_attached:
+                return
+            if self.engine._opened:
+                self.engine.close()
+            backend = LibMpvBackend(
+                audio_output=os.environ.get("TITLER_AUDIO_OUTPUT", "auto"),
+                hwdec="auto-safe",
+                render_api="opengl",
+                proc_address_getter=proc_address_getter,
+            )
+            self.engine = PlaybackEngine(
+                backend=backend,
+                bus=self.bus,
+                audio_output=os.environ.get("TITLER_AUDIO_OUTPUT", "auto"),
+                hwdec="auto-safe",
+            )
+            self._gl_attached = True
+
+        def force_software_backend(self) -> None:
+            if not self._gl_attached:
+                return
+            previous_source = self.playback_source
+            self._gl_attached = False
+            try:
+                self.engine.close()
+            except Exception:
+                pass
+            self.engine = PlaybackEngine(
+                bus=self.bus,
+                audio_output=os.environ.get("TITLER_AUDIO_OUTPUT", "auto"),
+                hwdec="auto-safe",
+            )
+            if previous_source:
+                self.open_media(previous_source)
+
         def close(self) -> None:
             self._closed = True
             self._generation += 1
             self._executor.shutdown(wait=False, cancel_futures=True)
             self.engine.close()
+
+    class ExportSignals(QtCore.QObject):
+        progress = Signal(int, str)
+        finished = Signal(str)
+        failed = Signal(str)
+
+
+    class ExportDialog(QDialog):
+        def __init__(self, window: "TitlerMainWindow") -> None:
+            super().__init__(window)
+            self._window = window
+            self.setWindowTitle("Export Video")
+            self.setMinimumWidth(560)
+            self._signals = ExportSignals(self)
+            self._thread: threading.Thread | None = None
+            self._cancel_event = threading.Event()
+            layout = QVBoxLayout(self)
+            form = QFormLayout()
+            self.preset_combo = QComboBox(self)
+            self.preset_combo.addItems(list(EXPORT_PRESETS))
+            self.preset_combo.setCurrentText("original")
+            self.preset_combo.currentTextChanged.connect(self._on_preset_changed)
+            form.addRow("Preset", self.preset_combo)
+            size_row = QHBoxLayout()
+            self.width_spin = QSpinBox(self)
+            self.width_spin.setRange(0, 16384)
+            self.height_spin = QSpinBox(self)
+            self.height_spin.setRange(0, 16384)
+            if window.media_info is not None:
+                self.width_spin.setValue(window.media_info.width)
+                self.height_spin.setValue(window.media_info.height)
+            size_row.addWidget(QLabel("Width", self))
+            size_row.addWidget(self.width_spin)
+            size_row.addWidget(QLabel("Height", self))
+            size_row.addWidget(self.height_spin)
+            form.addRow("Resolution (0 = source)", size_row)
+            self.fps_combo = QComboBox(self)
+            self.fps_combo.addItems(list(FPS_OPTIONS))
+            form.addRow("Frame rate", self.fps_combo)
+            self.codec_combo = QComboBox(self)
+            self.codec_combo.addItems(list(CODEC_OPTIONS))
+            form.addRow("Video codec", self.codec_combo)
+            quality_row = QHBoxLayout()
+            self.crf_spin = QSpinBox(self)
+            self.crf_spin.setRange(0, 51)
+            self.crf_spin.setValue(18)
+            self.bitrate_spin = QSpinBox(self)
+            self.bitrate_spin.setRange(0, 200000)
+            self.bitrate_spin.setSuffix(" kbps")
+            self.bitrate_spin.setValue(0)
+            quality_row.addWidget(QLabel("CRF", self))
+            quality_row.addWidget(self.crf_spin)
+            quality_row.addWidget(QLabel("or bitrate (0 = CRF)", self))
+            quality_row.addWidget(self.bitrate_spin)
+            form.addRow("Quality", quality_row)
+            self.encoder_preset_combo = QComboBox(self)
+            self.encoder_preset_combo.addItems(
+                ["ultrafast", "superfast", "veryfast", "faster", "fast", "medium", "slow", "slower", "veryslow"]
+            )
+            self.encoder_preset_combo.setCurrentText("medium")
+            form.addRow("Encoder preset", self.encoder_preset_combo)
+            self.hardware_combo = QComboBox(self)
+            self.hardware_combo.addItems(["software", "nvenc", "vaapi", "qsv"])
+            form.addRow("Encoder hardware", self.hardware_combo)
+            audio_row = QHBoxLayout()
+            self.audio_combo = QComboBox(self)
+            self.audio_combo.addItems(["copy", "aac", "none"])
+            self.audio_bitrate_combo = QComboBox(self)
+            self.audio_bitrate_combo.addItems(["128k", "192k", "256k", "384k"])
+            self.audio_bitrate_combo.setCurrentText("384k")
+            audio_row.addWidget(self.audio_combo)
+            audio_row.addWidget(self.audio_bitrate_combo)
+            form.addRow("Audio", audio_row)
+            self.faststart_check = QCheckBox("MP4 fast-start", self)
+            self.faststart_check.setChecked(True)
+            form.addRow("Container", self.faststart_check)
+            self.sharpen_spin = QDoubleSpinBox(self)
+            self.sharpen_spin.setRange(0.0, 5.0)
+            self.sharpen_spin.setSingleStep(0.1)
+            self.sharpen_spin.setValue(float(window.sharpen_spin.value()))
+            form.addRow("Sharpen", self.sharpen_spin)
+            self.burn_in_check = QCheckBox("Burn in subtitles (off by default)", self)
+            self.burn_in_check.setChecked(False)
+            form.addRow("Subtitles", self.burn_in_check)
+            layout.addLayout(form)
+            output_row = QHBoxLayout()
+            self.output_edit = QLineEdit(self)
+            stem = Path(window.media_info.path).stem if window.media_info else "titler-export"
+            self.output_edit.setText(str(Path.home() / f"{stem}-titler.mp4"))
+            output_row.addWidget(self.output_edit, 1)
+            output_row.addWidget(QPushButton("Browse…", self, clicked=self._browse))
+            layout.addLayout(output_row)
+            buttons = QHBoxLayout()
+            buttons.addStretch(1)
+            buttons.addWidget(QPushButton("Cancel", self, clicked=self.reject))
+            self.export_button = QPushButton("Export", self)
+            self.export_button.setDefault(True)
+            self.export_button.clicked.connect(self._start_export)
+            buttons.addWidget(self.export_button)
+            layout.addLayout(buttons)
+            self._signals.progress.connect(self._on_progress)
+            self._signals.finished.connect(self._on_finished)
+            self._signals.failed.connect(self._on_failed)
+            self._progress_dialog: QProgressDialog | None = None
+
+        def _on_preset_changed(self, name: str) -> None:
+            try:
+                selected = export_preset(name)
+            except KeyError:
+                return
+            self.width_spin.setValue(selected.width)
+            self.height_spin.setValue(selected.height)
+            self.fps_combo.setCurrentText(
+                "original" if not selected.fps else str(int(selected.fps))
+            )
+            self.codec_combo.setCurrentText(
+                "H.265" if "265" in selected.video_codec else ("AV1" if "av1" in selected.video_codec else "H.264")
+            )
+            self.crf_spin.setValue(int(selected.crf))
+            self.bitrate_spin.setValue(int(selected.bitrate_kbps))
+            self.encoder_preset_combo.setCurrentText(selected.preset)
+            self.audio_combo.setCurrentText(selected.audio_mode)
+            self.audio_bitrate_combo.setCurrentText(selected.audio_bitrate)
+            self.faststart_check.setChecked(bool(selected.faststart))
+            self.burn_in_check.setChecked(bool(selected.burn_in_subtitles))
+
+        def _browse(self) -> None:
+            path, _ = QFileDialog.getSaveFileName(
+                self, "Export Video", self.output_edit.text(), "MP4 video (*.mp4)"
+            )
+            if path:
+                if not path.lower().endswith(".mp4"):
+                    path += ".mp4"
+                self.output_edit.setText(path)
+
+        def _build_settings(self) -> ExportSettings:
+            window = self._window
+            fps_text = self.fps_combo.currentText()
+            fps = None if fps_text == "original" else float(fps_text)
+            burn = self.burn_in_check.isChecked()
+            subtitle_path = ""
+            if burn:
+                if not window.subtitle_cues:
+                    raise ExportSourceError("Burn-in requires subtitle cues")
+                subtitle_path = str(window.paths.overlays_dir / f"burn-{uuid.uuid4().hex}.ass")
+                from ..subtitles.formats import to_ass
+                Path(subtitle_path).write_text(
+                    to_ass(
+                        window.subtitle_cues,
+                        width=window.document.canvas_width,
+                        height=window.document.canvas_height,
+                    ),
+                    encoding="utf-8",
+                )
+            return ExportSettings(
+                width=int(self.width_spin.value()),
+                height=int(self.height_spin.value()),
+                fps=fps,
+                video_codec=CODEC_OPTIONS[self.codec_combo.currentText()],
+                crf=int(self.crf_spin.value()),
+                preset=self.encoder_preset_combo.currentText(),
+                bitrate_kbps=int(self.bitrate_spin.value()),
+                audio_mode=self.audio_combo.currentText(),
+                audio_bitrate=self.audio_bitrate_combo.currentText(),
+                audio_channels=2,
+                audio_sample_rate=48000,
+                faststart=self.faststart_check.isChecked(),
+                burn_in_subtitles=burn,
+                subtitle_path=subtitle_path,
+                sharpen=float(self.sharpen_spin.value()),
+                reframe=copy.deepcopy(window.document.reframe),
+                encoder_override="" if self.hardware_combo.currentText() == "software" else self.hardware_combo.currentText(),
+                export_preset=self.preset_combo.currentText(),
+            )
+
+        def _start_export(self) -> None:
+            window = self._window
+            if window.media_info is None or window.playback_state is None:
+                return
+            try:
+                settings = self._build_settings()
+                output = self.output_edit.text().strip()
+                if not output:
+                    raise ExportSourceError("Choose an output file")
+                if not output.lower().endswith(".mp4"):
+                    output += ".mp4"
+                command = build_export_command(
+                    MediaRef(window.media_info.path, MediaRole.ORIGINAL),
+                    settings,
+                    output,
+                    duration=window.playback_state.duration,
+                    source_width=window.media_info.width,
+                    source_height=window.media_info.height,
+                    source_fps=window.media_info.fps,
+                )
+            except Exception as exc:
+                QMessageBox.critical(self, "Export Video", str(exc))
+                return
+            self.export_button.setEnabled(False)
+            self._cancel_event = threading.Event()
+            progress = QProgressDialog("Exporting video…", "Cancel", 0, 100, self)
+            progress.setWindowModality(Qt.WindowModality.WindowModal)
+            progress.setMinimumDuration(0)
+            progress.canceled.connect(self._cancel_event.set)
+            self._progress_dialog = progress
+            duration = window.playback_state.duration
+
+            def work():
+                try:
+                    def on_progress(event: ExportProgress):
+                        self._signals.progress.emit(
+                            int(max(0, min(100, event.percent))), event.stage
+                        )
+
+                    path = run_export(
+                        command,
+                        duration=duration,
+                        on_progress=on_progress,
+                        cancel_event=self._cancel_event,
+                    )
+                    self._signals.finished.emit(str(path))
+                except Exception as exc:
+                    self._signals.failed.emit(str(exc))
+
+            self._thread = threading.Thread(target=work, daemon=True, name="titler-export")
+            self._thread.start()
+
+        def _on_progress(self, percent: int, stage: str) -> None:
+            if self._progress_dialog is not None:
+                self._progress_dialog.setValue(percent)
+                self._progress_dialog.setLabelText(f"Exporting video… {stage}")
+
+        def _on_finished(self, path: str) -> None:
+            if self._progress_dialog is not None:
+                self._progress_dialog.setValue(100)
+                self._progress_dialog.close()
+            self._window.statusBar().showMessage(f"Exported video → {path}")
+            self.accept()
+
+        def _on_failed(self, message: str) -> None:
+            if self._progress_dialog is not None:
+                self._progress_dialog.close()
+            self.export_button.setEnabled(True)
+            self._window.statusBar().showMessage(f"Export failed: {message}")
+            QMessageBox.critical(self, "Export Video", message)
+
 
     class FullscreenPreview(QDialog):
         def __init__(self, parent: QWidget | None = None) -> None:
@@ -372,6 +766,8 @@ if QT_AVAILABLE:
             self.timeline_model = Timeline()
             self.fullscreen_preview: FullscreenPreview | None = None
             self._last_frame: PlaybackFrame | None = None
+            self._pending_initial_media = initial_media
+            self._software_fallback_active = False
             self.setWindowTitle(APP_NAME)
             self.resize(1500, 950)
             self.setAcceptDrops(True)
@@ -390,7 +786,7 @@ if QT_AVAILABLE:
                 f"Titler {__version__} · {discover_capabilities().system} · ready"
             )
             if initial_media:
-                QTimer.singleShot(0, lambda: self.open_media_path(initial_media))
+                QTimer.singleShot(150, self._open_pending_initial)
 
         def _build_actions(self) -> None:
             self.action_open_media = QAction("Open Media…", self)
@@ -469,10 +865,42 @@ if QT_AVAILABLE:
             layout = QVBoxLayout(container)
             layout.setContentsMargins(0, 0, 0, 0)
             layout.setSpacing(0)
-            self.preview = PreviewWidget(container)
+            self._preview_layout = layout
+            use_gl = (
+                GL_AVAILABLE
+                and os.environ.get("TITLER_USE_OPENGL_PREVIEW", "1") != "0"
+            )
+            if use_gl:
+                self.preview = OpenGLPreviewWidget(self.bridge, container)
+                self.preview.glFailed.connect(self._on_gl_failed)
+                self.preview.glReady.connect(self._on_gl_ready)
+            else:
+                self.preview = PreviewWidget(container)
             self.preview.doubleClicked.connect(self.toggle_fullscreen_preview)
             layout.addWidget(self.preview, 1)
             self.setCentralWidget(container)
+
+        def _open_pending_initial(self) -> None:
+            target = self._pending_initial_media
+            self._pending_initial_media = None
+            if target:
+                self.open_media_path(target)
+
+        def _on_gl_ready(self) -> None:
+            self.statusBar().showMessage("OpenGL libmpv preview ready")
+
+        def _on_gl_failed(self, message: str) -> None:
+            if self._software_fallback_active:
+                return
+            self._software_fallback_active = True
+            self.statusBar().showMessage(f"OpenGL preview unavailable, using software fallback: {message}")
+            old = self.preview
+            self._preview_layout.removeWidget(old)
+            old.deleteLater()
+            self.preview = PreviewWidget(self)
+            self.preview.doubleClicked.connect(self.toggle_fullscreen_preview)
+            self._preview_layout.addWidget(self.preview, 1)
+            self.bridge.force_software_backend()
 
         def _make_dock(self, title: str, widget: QWidget, name: str, area: Qt.DockWidgetArea) -> QDockWidget:
             dock = QDockWidget(title, self)
@@ -545,6 +973,44 @@ if QT_AVAILABLE:
             self.add_text_button = QPushButton("Add Text Layer", inspector_widget)
             self.add_text_button.clicked.connect(self.add_text_layer)
             inspector_layout.addWidget(self.add_text_button)
+            inspector_layout.addWidget(QLabel("Video reframe (resolution-independent)", inspector_widget))
+            reframe_row = QHBoxLayout()
+            self.reframe_scale = QDoubleSpinBox(inspector_widget)
+            self.reframe_scale.setRange(1.0, 8.0)
+            self.reframe_scale.setSingleStep(0.05)
+            self.reframe_scale.setValue(1.0)
+            self.reframe_scale.setPrefix("Zoom ")
+            self.reframe_scale.valueChanged.connect(self._on_reframe_changed)
+            reframe_row.addWidget(self.reframe_scale)
+            self.reframe_x = QDoubleSpinBox(inspector_widget)
+            self.reframe_x.setRange(0.0, 1.0)
+            self.reframe_x.setSingleStep(0.01)
+            self.reframe_x.setValue(0.5)
+            self.reframe_x.setPrefix("X ")
+            self.reframe_x.valueChanged.connect(self._on_reframe_changed)
+            reframe_row.addWidget(self.reframe_x)
+            self.reframe_y = QDoubleSpinBox(inspector_widget)
+            self.reframe_y.setRange(0.0, 1.0)
+            self.reframe_y.setSingleStep(0.01)
+            self.reframe_y.setValue(0.5)
+            self.reframe_y.setPrefix("Y ")
+            self.reframe_y.valueChanged.connect(self._on_reframe_changed)
+            reframe_row.addWidget(self.reframe_y)
+            inspector_layout.addLayout(reframe_row)
+            sharpen_row = QHBoxLayout()
+            sharpen_row.addWidget(QLabel("Export sharpen", inspector_widget))
+            self.sharpen_spin = QDoubleSpinBox(inspector_widget)
+            self.sharpen_spin.setRange(0.0, 5.0)
+            self.sharpen_spin.setSingleStep(0.1)
+            self.sharpen_spin.setValue(0.0)
+            sharpen_row.addWidget(self.sharpen_spin, 1)
+            inspector_layout.addLayout(sharpen_row)
+            kf_row = QHBoxLayout()
+            self.keyframe_label = QLabel("Keyframes: 0", inspector_widget)
+            kf_row.addWidget(self.keyframe_label)
+            kf_row.addWidget(QPushButton("+ Keyframe", inspector_widget, clicked=self.add_reframe_keyframe))
+            kf_row.addWidget(QPushButton("Clear", inspector_widget, clicked=self.clear_reframe_keyframes))
+            inspector_layout.addLayout(kf_row)
             self.inspector_dock = self._make_dock("Inspector", inspector_widget, "inspectorDock", Qt.DockWidgetArea.RightDockWidgetArea)
 
             subtitles_widget = QWidget(self)
@@ -680,12 +1146,16 @@ if QT_AVAILABLE:
             elif state is not None:
                 self.timeline.set_duration(state.duration)
                 self.timeline.set_position(0.0)
+                self._timer.setInterval(
+                    max(5, int(1000.0 / max(25.0, min(120.0, info.fps * 1.2))))
+                )
                 mode = "proxy" if state.using_proxy else "original"
                 description = (
                     f"{name} · {info.width}×{info.height} · {info.fps:.2f} fps · "
                     f"{info.duration:.2f}s · {mode}"
                 )
                 self._timer.start()
+                self._apply_reframe_state()
                 self._on_tick()
             else:
                 description = name
@@ -711,26 +1181,31 @@ if QT_AVAILABLE:
         def _on_tick(self) -> None:
             if self.playback_state is None:
                 return
-            width = max(2, min(1920, self.preview.width()))
-            height = max(2, min(1080, self.preview.height()))
-            try:
-                frame = self.bridge.render(width, height)
-            except Exception as exc:
-                self._timer.stop()
-                self.statusBar().showMessage(f"Playback error: {exc}")
-                return
-            if frame is None:
-                return
-            self._last_frame = frame
-            self.preview.set_frame(frame)
             position = self.bridge.engine.source_position()
+            self._apply_reframe_state()
+            if getattr(self.preview, "uses_gpu", False):
+                self.preview.update()
+            else:
+                width = max(2, min(1920, self.preview.width()))
+                height = max(2, min(1080, self.preview.height()))
+                try:
+                    frame = self.bridge.render(width, height)
+                except Exception as exc:
+                    self._timer.stop()
+                    self.statusBar().showMessage(f"Playback error: {exc}")
+                    return
+                if frame is None:
+                    return
+                self._last_frame = frame
+                self.preview.set_frame(frame)
+                if self.fullscreen_preview is not None and self.fullscreen_preview.isVisible():
+                    self.fullscreen_preview.preview.set_frame(frame)
             self.timeline.set_position(position)
             self.preview.set_overlays(self.document.layers, position)
             self.position_label.setText(
                 f"{self._format_time(position)} / {self._format_time(self.playback_state.duration)}"
             )
             if self.fullscreen_preview is not None and self.fullscreen_preview.isVisible():
-                self.fullscreen_preview.preview.set_frame(frame)
                 self.fullscreen_preview.preview.set_overlays(self.document.layers, position)
 
         @staticmethod
@@ -797,6 +1272,50 @@ if QT_AVAILABLE:
             )
             self.document.layers.append(layer)
             self._refresh_layers()
+
+        def _on_reframe_changed(self, *_args) -> None:
+            if self.document.reframe is None:
+                self.document.reframe = Reframe()
+            self.document.reframe.scale = float(self.reframe_scale.value())
+            self.document.reframe.center_x = float(self.reframe_x.value())
+            self.document.reframe.center_y = float(self.reframe_y.value())
+            self.keyframe_label.setText(f"Keyframes: {len(self.document.reframe.keyframes)}")
+            self._apply_reframe_state()
+
+        def add_reframe_keyframe(self) -> None:
+            if self.document.reframe is None:
+                self.document.reframe = Reframe()
+            position = self.bridge.engine.source_position() if self.playback_state else 0.0
+            self.document.reframe.keyframes = [
+                item
+                for item in self.document.reframe.keyframes
+                if abs(item.time - position) > 0.02
+            ]
+            self.document.reframe.keyframes.append(
+                ReframeKeyframe(
+                    time=float(position),
+                    scale=float(self.reframe_scale.value()),
+                    center_x=float(self.reframe_x.value()),
+                    center_y=float(self.reframe_y.value()),
+                )
+            )
+            self.document.reframe.keyframes.sort(key=lambda item: item.time)
+            self.keyframe_label.setText(f"Keyframes: {len(self.document.reframe.keyframes)}")
+
+        def clear_reframe_keyframes(self) -> None:
+            if self.document.reframe is not None:
+                self.document.reframe.keyframes = []
+            self.keyframe_label.setText("Keyframes: 0")
+
+        def _apply_reframe_state(self) -> None:
+            if self.document.reframe is None or self.playback_state is None:
+                return
+            position = self.bridge.engine.source_position()
+            scale, cx, cy = self.document.reframe.state_at(position)
+            try:
+                self.bridge.engine.set_reframe(scale, cx, cy)
+            except Exception:
+                pass
 
         def _refresh_layers(self) -> None:
             self.layer_list.blockSignals(True)
@@ -873,6 +1392,7 @@ if QT_AVAILABLE:
             self._refresh_subtitle_table()
             self._refresh_layers()
             self.setWindowTitle(f"{project.name} — {APP_NAME}")
+            self._refresh_media_controls()
             if workspace.media_path and Path(workspace.media_path).is_file():
                 self.open_media_path(workspace.media_path)
 
@@ -990,14 +1510,10 @@ if QT_AVAILABLE:
             self.statusBar().showMessage(f"Exported {Path(path).name}")
 
         def export_video(self) -> None:
-            if self.media_info is None:
+            if self.media_info is None or self.playback_state is None:
                 return
-            QMessageBox.information(
-                self,
-                "Export Video",
-                "Export uses the original source and the render/export pipeline. "
-                "The Qt export dialog is being migrated; use the CLI/export API for this milestone.",
-            )
+            dialog = ExportDialog(self)
+            dialog.exec()
 
         def dragEnterEvent(self, event: QtGui.QDragEnterEvent) -> None:  # noqa: N802
             if event.mimeData().hasUrls():

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 from .fonts import (
     FontFace,
     bundled_font_path,

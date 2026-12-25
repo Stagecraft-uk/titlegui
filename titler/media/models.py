@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Typed media information models shared by media, playback and export."""
 
 from __future__ import annotations

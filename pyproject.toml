@@ -7,6 +7,7 @@ name = "titler"
 version = "2.0.0.dev0"
 description = "Titler - cross-platform image and video titling studio"
 requires-python = ">=3.10"
+license = "GPL-3.0-or-later"
 dependencies = [
   "PySide6>=6.6",
   "Pillow>=10.0",
@@ -26,3 +27,4 @@ include = ["titler*"]
 testpaths = ["tests"]
 pythonpath = ["."]
 addopts = "-ra"
+markers = ["real_media: tests using local production media when available"]

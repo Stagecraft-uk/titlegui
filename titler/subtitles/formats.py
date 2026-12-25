@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Subtitle format parsing and serialisation (SRT, WebVTT, ASS)."""
 
 from __future__ import annotations

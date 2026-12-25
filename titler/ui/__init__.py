@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Qt 6 user interface. Importing this package does not import PySide6."""
 
 from __future__ import annotations

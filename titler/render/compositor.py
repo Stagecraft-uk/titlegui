@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Pillow-based compositor with native C image operations.
 
 All geometry is expressed in canvas pixels. Image and text layers are
@@ -170,6 +171,24 @@ def composite_frame(
     canvas = base.convert("RGBA")
     if (canvas.width, canvas.height) != (document.canvas_width, document.canvas_height):
         canvas = canvas.resize(
+            (max(1, document.canvas_width), max(1, document.canvas_height)),
+            Image.Resampling.LANCZOS,
+        )
+    if document.reframe is not None:
+        x0, y0, x1, y1 = document.reframe.crop_box_at(seconds)
+        box = (
+            int(round(x0 * canvas.width)),
+            int(round(y0 * canvas.height)),
+            int(round(x1 * canvas.width)),
+            int(round(y1 * canvas.height)),
+        )
+        box = (
+            max(0, min(canvas.width - 1, box[0])),
+            max(0, min(canvas.height - 1, box[1])),
+            max(box[0] + 1, min(canvas.width, box[2])),
+            max(box[1] + 1, min(canvas.height, box[3])),
+        )
+        canvas = canvas.crop(box).resize(
             (max(1, document.canvas_width), max(1, document.canvas_height)),
             Image.Resampling.LANCZOS,
         )

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Versioned Titler project format and explicit legacy project migration.
 
 New projects use the ``titler-project`` JSON format. Legacy ``.titlegui``

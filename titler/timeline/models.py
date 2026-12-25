@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Timeline tracks, clips, frame mapping and editing operations."""
 
 from __future__ import annotations

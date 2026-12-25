@@ -136,3 +136,22 @@ def test_layer_spec_migrates_legacy_dict_fields() -> None:
     assert layer.start == 1.0 and layer.end == 3.0
     assert layer.rotation == 15
     assert layer.extra["custom_field"] == "preserved"
+
+
+def test_reframe_crop_box_and_compositing_are_resolution_independent() -> None:
+    from titler.render.models import Reframe, ReframeKeyframe
+
+    base = Image.new("RGB", (100, 100), (255, 255, 255))
+    for x in range(50):
+        for y in range(50):
+            base.putpixel((x, y), (255, 0, 0))
+    reframe = Reframe(scale=2.0, center_x=0.25, center_y=0.25)
+    box = reframe.crop_box_at(0.0)
+    assert box == (0.0, 0.0, 0.5, 0.5)
+    doc = RenderDocument(canvas_width=100, canvas_height=100, reframe=reframe)
+    frame = composite_frame(base, doc, 0.0)
+    assert frame.getpixel((50, 50))[:3] == (255, 0, 0)
+    keyed = Reframe(keyframes=[ReframeKeyframe(0.0, 1.0, 0.25, 0.25), ReframeKeyframe(2.0, 2.0, 0.75, 0.75)])
+    assert keyed.state_at(1.0)[0] == 1.5
+    assert keyed.crop_box_at(0.0) == (0.0, 0.0, 1.0, 1.0)
+    assert keyed.crop_box_at(2.0) == (0.5, 0.5, 1.0, 1.0)

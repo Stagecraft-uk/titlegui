@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Persistent disk cache and bounded in-memory LRU caches.
 
 Disk namespaces cover proxies, thumbnails, waveforms and rendered overlay

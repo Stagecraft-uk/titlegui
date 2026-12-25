@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Typed render document model shared by preview and export."""
 
 from __future__ import annotations
@@ -102,6 +103,101 @@ class RenderDocument:
     canvas_width: int = 1920
     canvas_height: int = 1080
     layers: list[LayerSpec] = field(default_factory=list)
+    reframe: Reframe | None = None
 
     def active_layers(self, seconds: float) -> list[LayerSpec]:
         return [layer for layer in self.layers if layer.active_at(seconds)]
+
+@dataclass(frozen=True)
+class ReframeKeyframe:
+    time: float
+    scale: float = 1.0
+    center_x: float = 0.5
+    center_y: float = 0.5
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "time": self.time,
+            "scale": self.scale,
+            "center_x": self.center_x,
+            "center_y": self.center_y,
+        }
+
+    @classmethod
+    def from_dict(cls, payload: dict[str, Any]) -> "ReframeKeyframe":
+        return cls(
+            time=float(payload.get("time", 0.0)),
+            scale=float(payload.get("scale", 1.0)),
+            center_x=float(payload.get("center_x", 0.5)),
+            center_y=float(payload.get("center_y", 0.5)),
+        )
+
+
+@dataclass
+class Reframe:
+    scale: float = 1.0
+    center_x: float = 0.5
+    center_y: float = 0.5
+    keyframes: list[ReframeKeyframe] = field(default_factory=list)
+
+    def state_at(self, seconds: float) -> tuple[float, float, float]:
+        if not self.keyframes:
+            return (max(1.0, self.scale), *self._clamped_center(self.scale, self.center_x, self.center_y))
+        ordered = sorted(self.keyframes, key=lambda item: item.time)
+        if seconds <= ordered[0].time:
+            item = ordered[0]
+            return max(1.0, item.scale), *self._clamped_center(item.scale, item.center_x, item.center_y)
+        if seconds >= ordered[-1].time:
+            item = ordered[-1]
+            return max(1.0, item.scale), *self._clamped_center(item.scale, item.center_x, item.center_y)
+        for left, right in zip(ordered, ordered[1:]):
+            if left.time <= seconds <= right.time:
+                span = max(1e-9, right.time - left.time)
+                progress = (seconds - left.time) / span
+                scale = left.scale + (right.scale - left.scale) * progress
+                cx = left.center_x + (right.center_x - left.center_x) * progress
+                cy = left.center_y + (right.center_y - left.center_y) * progress
+                return max(1.0, scale), *self._clamped_center(scale, cx, cy)
+        item = ordered[-1]
+        return max(1.0, item.scale), *self._clamped_center(item.scale, item.center_x, item.center_y)
+
+    @staticmethod
+    def _clamped_center(scale: float, center_x: float, center_y: float) -> tuple[float, float]:
+        view = 1.0 / max(1.0, float(scale))
+        half = view / 2.0
+        return (
+            max(half, min(1.0 - half, float(center_x))),
+            max(half, min(1.0 - half, float(center_y))),
+        )
+
+    def crop_box_at(self, seconds: float) -> tuple[float, float, float, float]:
+        scale, center_x, center_y = self.state_at(seconds)
+        view = 1.0 / scale
+        return (
+            center_x - view / 2.0,
+            center_y - view / 2.0,
+            center_x + view / 2.0,
+            center_y + view / 2.0,
+        )
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "scale": self.scale,
+            "center_x": self.center_x,
+            "center_y": self.center_y,
+            "keyframes": [item.to_dict() for item in self.keyframes],
+        }
+
+    @classmethod
+    def from_dict(cls, payload: dict[str, Any] | None) -> "Reframe | None":
+        if not payload:
+            return None
+        return cls(
+            scale=float(payload.get("scale", 1.0)),
+            center_x=float(payload.get("center_x", 0.5)),
+            center_y=float(payload.get("center_y", 0.5)),
+            keyframes=[
+                ReframeKeyframe.from_dict(item) for item in payload.get("keyframes", [])
+            ],
+        )
+

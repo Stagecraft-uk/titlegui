@@ -1,8 +1,6 @@
 # Titler third-party notices
 
-Titler itself is currently licensed under the Business Source License 1.1; see
-[`LICENSE`](LICENSE). Licensing review and recommendations are in
-[`docs/LICENSING.md`](docs/LICENSING.md).
+Titler is licensed under GPL-3.0-or-later; see [`LICENSE`](LICENSE). Licensing review is in [`docs/LICENSING.md`](docs/LICENSING.md).
 
 ## PySide6 / Qt 6
 

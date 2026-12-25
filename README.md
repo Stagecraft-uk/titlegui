@@ -93,8 +93,9 @@ Playback uses one libmpv instance for both audio and video, eliminating the old 
 
 Measured on Minimer (Intel N100, Linux x86_64):
 
-- 1088×1920 25 fps production clip: Auto proxy 720×1270, 35.2 s first generation, 0.12 s cache reuse, 23.6 fps preview rendering over a 4 s sample with 94 frame changes, 236 MB RSS.
-- 2160×3840 25 fps 4K production clip: Auto proxy 720×1280, 6.3 s generation, 21.8 fps preview rendering over a 4 s sample with 87 frame changes, 355 MB RSS.
+- 1088×1920 25 fps production clip: Auto proxy 720×1270, 35.2 s first generation, 0.12 s cache reuse; **Qt 6 OpenGL libmpv path: 25.75 presented fps** over 5 s (129 swaps), 55.9% CPU, 295 MB RSS.
+- 2160×3840 25 fps 4K production clip: Auto proxy 720×1280, 6.3 s generation; **OpenGL path: 27.81 presented fps** over 5 s, 297.9 MB RSS.
+- 4K 50 fps production clip: OpenGL path **48.89 fps** over 5 s (near target); **60 fps is not yet sustained** (27–38 fps measured under concurrent system load) and remains an optimisation item.
 
 Full benchmark context, limitations and unverified platforms are in [`ARCHITECTURE.md`](ARCHITECTURE.md).
 
@@ -104,4 +105,4 @@ The legacy Tk application is summarized in [`docs/FEATURE_INVENTORY.md`](docs/FE
 
 ## Licence
 
-Repository licence remains the Business Source License 1.1. The dependency review and recommendation are in [`docs/LICENSING.md`](docs/LICENSING.md); no licence change is made without approval.
+Titler is licensed under **GPL-3.0-or-later**. The dependency review is in [`docs/LICENSING.md`](docs/LICENSING.md).

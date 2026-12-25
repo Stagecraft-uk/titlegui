@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Model Context Protocol tool surface for future AI agent integration."""
 
 from __future__ import annotations

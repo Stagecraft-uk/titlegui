@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Hardware acceleration discovery for media processing and playback."""
 
 from __future__ import annotations

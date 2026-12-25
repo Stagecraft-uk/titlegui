@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Command-line access to the same Titler libraries used by the Qt UI."""
 
 from __future__ import annotations

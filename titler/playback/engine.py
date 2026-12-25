@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Unified playback controller shared by the Qt interface, CLI and tests.
 
 One backend owns decoding and the audio/video clock. Proxy paths are mapped
@@ -177,6 +178,17 @@ class PlaybackEngine:
         backend = self._ensure_backend()
         if hasattr(backend, "set_volume"):
             backend.set_volume(volume)
+
+    def set_reframe(self, scale: float = 1.0, center_x: float = 0.5, center_y: float = 0.5) -> None:
+        backend = self._backend
+        if backend is not None and hasattr(backend, "set_reframe"):
+            backend.set_reframe(scale, center_x, center_y)
+
+    def render_gl(self, fbo: int, width: int, height: int, *, flip_y: bool = True) -> None:
+        backend = self._ensure_backend()
+        if not hasattr(backend, "render_gl"):
+            raise RuntimeError("Playback backend does not support OpenGL rendering")
+        backend.render_gl(fbo, width, height, flip_y=flip_y)
 
     def render(self, width: int, height: int) -> PlaybackFrame:
         frame = self._ensure_backend().render(width, height)

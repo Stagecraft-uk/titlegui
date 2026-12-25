@@ -15,6 +15,7 @@ def test_qt_main_window_docks_playback_and_overlay(sample_video: Path, tmp_path:
     monkeypatch.setenv("TITLER_CONFIG_DIR", str(tmp_path / "config"))
     monkeypatch.setenv("TITLER_DATA_DIR", str(tmp_path / "data"))
     monkeypatch.setenv("TITLER_CACHE_DIR", str(tmp_path / "cache"))
+    monkeypatch.setenv("TITLER_USE_OPENGL_PREVIEW", "0")
     from PySide6.QtWidgets import QDockWidget, QMessageBox
 
     from titler.ui.app import QT_AVAILABLE, TitlerMainWindow, create_application

@@ -23,3 +23,8 @@ build/
 *.avi
 
 .DS_Store
+
+packaging/*.tar.gz
+packaging/src/
+packaging/pkg/
+packaging/*.pkg.tar.*

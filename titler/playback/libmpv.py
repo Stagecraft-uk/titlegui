@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Native libmpv wrapper used as the single audio/video playback engine.
 
 libmpv owns both audio and video decoding and the presentation clock, so
@@ -10,6 +11,7 @@ from __future__ import annotations
 import ctypes
 import ctypes.util
 import locale
+import math
 import os
 import sys
 import threading
@@ -98,6 +100,25 @@ class _MpvEvent(ctypes.Structure):
     ]
 
 
+_GET_PROC_ADDRESS = ctypes.CFUNCTYPE(ctypes.c_void_p, ctypes.c_void_p, ctypes.c_char_p)
+
+
+class _MpvOpenGLInitParams(ctypes.Structure):
+    _fields_ = [
+        ("get_proc_address", _GET_PROC_ADDRESS),
+        ("get_proc_address_ctx", ctypes.c_void_p),
+    ]
+
+
+class _MpvOpenGLFBO(ctypes.Structure):
+    _fields_ = [
+        ("fbo", ctypes.c_int),
+        ("w", ctypes.c_int),
+        ("h", ctypes.c_int),
+        ("internal_format", ctypes.c_int),
+    ]
+
+
 class _LibMpvBindings:
     def __init__(self, library_path: str | None = None) -> None:
         self.library_path = library_path or find_libmpv()
@@ -164,6 +185,8 @@ class LibMpvBackend:
         audio_output: str = "auto",
         hwdec: str = "auto-safe",
         extra_options: dict[str, str] | None = None,
+        render_api: str = "sw",
+        proc_address_getter: Any | None = None,
     ) -> None:
         self._bindings = _LibMpvBindings(library_path)
         self._lib = self._bindings.lib
@@ -173,6 +196,9 @@ class LibMpvBackend:
         self._closed = False
         self.audio_output = audio_output
         self.hwdec = hwdec
+        self.render_api = render_api
+        self._proc_address_getter = proc_address_getter
+        self._proc_callback = None
         self._extra_options = dict(extra_options or {})
         self._create()
 
@@ -227,6 +253,41 @@ class LibMpvBackend:
         for name, value in options.items():
             self._set_option(name, value)
         self._check(self._lib.mpv_initialize(self._handle), "initialize")
+        self._create_render_context()
+
+    def _create_render_context(self) -> None:
+        if self.render_api == "opengl":
+            if self._proc_address_getter is None:
+                raise LibMpvError(
+                    "OpenGL render API requires a current OpenGL context and proc_address_getter"
+                )
+            getter = self._proc_address_getter
+
+            @_GET_PROC_ADDRESS
+            def callback(_ctx, name):
+                try:
+                    address = getter(ctypes.string_at(name).decode("utf-8") if name else "")
+                except Exception:
+                    return None
+                return int(address) if address else None
+
+            self._proc_callback = callback
+            init_params = _MpvOpenGLInitParams(callback, None)
+            api_type = ctypes.c_char_p(b"opengl")
+            params = (_MpvRenderParam * 3)()
+            params[0].type = self.MPV_RENDER_PARAM_API_TYPE
+            params[0].data = ctypes.cast(api_type, ctypes.c_void_p)
+            params[1].type = 2
+            params[1].data = ctypes.cast(ctypes.byref(init_params), ctypes.c_void_p)
+            params[2].type = 0
+            params[2].data = None
+            self._check(
+                self._lib.mpv_render_context_create(
+                    ctypes.byref(self._render_context), self._handle, params
+                ),
+                "render_context_create(opengl)",
+            )
+            return
         api_type = ctypes.c_char_p(b"sw")
         params = (_MpvRenderParam * 2)()
         params[0].type = self.MPV_RENDER_PARAM_API_TYPE
@@ -325,6 +386,18 @@ class LibMpvBackend:
         self._set_property("hwdec", value)
         self.hwdec = value
 
+    def set_reframe(self, scale: float = 1.0, center_x: float = 0.5, center_y: float = 0.5) -> None:
+        """Apply resolution-independent zoom/pan directly in libmpv's GPU path."""
+        scale = max(1.0, float(scale))
+        cx = max(0.0, min(1.0, float(center_x)))
+        cy = max(0.0, min(1.0, float(center_y)))
+        try:
+            self._set_property("video-zoom", f"{math.log2(scale):.8f}")
+            self._set_property("video-pan-x", f"{(0.5 - cx) * scale:.8f}")
+            self._set_property("video-pan-y", f"{(0.5 - cy) * scale:.8f}")
+        except LibMpvError:
+            pass
+
     def is_paused(self) -> bool:
         flag = ctypes.c_int(1)
         code = self._lib.mpv_get_property(
@@ -347,7 +420,42 @@ class LibMpvBackend:
             count += 1
         return count
 
+    def render_gl(
+        self,
+        fbo: int,
+        width: int,
+        height: int,
+        *,
+        flip_y: bool = True,
+    ) -> None:
+        if self.render_api != "opengl":
+            raise LibMpvError("render_gl requires render_api='opengl'")
+        width = max(1, int(width))
+        height = max(1, int(height))
+        self.drain_events()
+        target = _MpvOpenGLFBO(int(fbo), width, height, 0)
+        flip = ctypes.c_int(1 if flip_y else 0)
+        params = (_MpvRenderParam * 3)()
+        params[0].type = 3
+        params[0].data = ctypes.cast(ctypes.byref(target), ctypes.c_void_p)
+        params[1].type = 4
+        params[1].data = ctypes.cast(ctypes.byref(flip), ctypes.c_void_p)
+        params[2].type = 0
+        params[2].data = None
+        self._check(
+            self._lib.mpv_render_context_render(self._render_context, params),
+            "render_gl",
+        )
+        self._lib.mpv_render_context_report_swap(self._render_context)
+
+    def update_gl(self) -> int:
+        if self.render_api != "opengl":
+            return 0
+        return int(self._lib.mpv_render_context_update(self._render_context))
+
     def render(self, width: int, height: int) -> PlaybackFrame:
+        if self.render_api != "sw":
+            raise LibMpvError("render() is only available with render_api='sw'; use render_gl()")
         width = max(2, int(width))
         height = max(2, int(height))
         self.drain_events()

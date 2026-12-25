@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Undo/redo history as explicit snapshots with optional gesture coalescing."""
 
 from __future__ import annotations
