@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Titler
+Comment=Image and video titling workspace
+Exec=titler %F
+Icon=titler
+Terminal=false
+Categories=AudioVideo;Video;Graphics;
+MimeType=image/png;image/jpeg;image/webp;image/bmp;image/tiff;video/mp4;video/quicktime;video/x-matroska;video/webm;

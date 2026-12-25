@@ -56,8 +56,13 @@ if [[ ! -f "$PYTHON_ARCHIVE" ]]; then
 fi
 printf '%s  %s\n' "$PORTABLE_PYTHON_SHA256" "$PYTHON_ARCHIVE" | sha256sum --check -
 
-if [[ ! -x "$BUILD_ROOT/portable-python/bin/python3.12" ]]; then
+PYTHON_MARKER="$BUILD_ROOT/portable-python/.runtime-version"
+WANTED_PYTHON="${PORTABLE_PYTHON_VERSION}-${PORTABLE_PYTHON_RELEASE}"
+if [[ ! -x "$BUILD_ROOT/portable-python/bin/python3.12" || "$(cat "$PYTHON_MARKER" 2>/dev/null || true)" != "$WANTED_PYTHON" ]]; then
+    rm -rf "$BUILD_ROOT/portable-python"
+    mkdir -p "$BUILD_ROOT/portable-python"
     tar -xzf "$PYTHON_ARCHIVE" -C "$BUILD_ROOT/portable-python" --strip-components=1
+    printf '%s' "$WANTED_PYTHON" > "$PYTHON_MARKER"
 fi
 
 WHEEL_DIR="$BUILD_ROOT/downloads/pillow-${PILLOW_VERSION}"
@@ -88,7 +93,7 @@ ARGS=(
     --noconfirm
     --clean
     --onefile
-    --name titlegui
+    --name titler
     --hidden-import PIL._tkinter_finder
     --add-binary "$BUILD_ROOT/ffmpeg/ffmpeg:."
     --add-binary "$BUILD_ROOT/ffmpeg/ffprobe:."
@@ -112,8 +117,8 @@ ARGS=(
 "$VENV/bin/pyinstaller" "${ARGS[@]}"
 
 mkdir -p "$ROOT/dist"
-OUTPUT="$ROOT/dist/TitleGUI-${VERSION}-linux-x86_64"
-install -m 755 "$BUILD_ROOT/dist/titlegui" "$OUTPUT"
+OUTPUT="$ROOT/dist/Titler-${VERSION}-linux-x86_64"
+install -m 755 "$BUILD_ROOT/dist/titler" "$OUTPUT"
 (
     cd "$ROOT/dist"
     sha256sum "$(basename "$OUTPUT")" > "$(basename "$OUTPUT").sha256"

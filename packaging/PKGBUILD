@@ -1,0 +1,28 @@
+# Maintainer: Stagecraft / AKADATA
+pkgname=titler
+pkgver=1.4.0
+pkgrel=1
+pkgdesc="Image and video titling workspace with optional local AI subtitles"
+arch=('x86_64')
+url="https://github.com/stagecraft-uk/titlegui"
+license=('BSL-1.1')
+depends=('python' 'tk' 'python-pillow' 'ffmpeg' 'mpv' 'fontconfig')
+optdepends=(
+  'python-numpy: optional AI model tooling and ONNX background removal'
+  'python-onnxruntime: optional CPU background removal'
+  'python-tkinterdnd2: drag-and-drop when running from system Python'
+  'whisper-cpp: optional local whisper-cli backend'
+)
+source=("$pkgname-$pkgver.tar.gz")
+sha256sums=('SKIP')
+
+package() {
+  install -d "$pkgdir/usr/lib/titler" "$pkgdir/usr/bin" "$pkgdir/usr/share/applications" "$pkgdir/usr/share/pixmaps"
+  install -m 755 "$srcdir/$pkgname-$pkgver/titlegui.py" "$pkgdir/usr/lib/titler/titlegui.py"
+  cp -a "$srcdir/$pkgname-$pkgver/assets" "$pkgdir/usr/lib/titler/assets"
+  install -Dm 644 "$srcdir/$pkgname-$pkgver/THIRD_PARTY_NOTICES.md" "$pkgdir/usr/lib/titler/THIRD_PARTY_NOTICES.md"
+  install -Dm 644 "$srcdir/$pkgname-$pkgver/LICENSE" "$pkgdir/usr/lib/titler/LICENSE"
+  install -Dm 755 "$srcdir/$pkgname-$pkgver/packaging/titler" "$pkgdir/usr/bin/titler"
+  install -Dm 644 "$srcdir/$pkgname-$pkgver/packaging/titler.desktop" "$pkgdir/usr/share/applications/titler.desktop"
+  install -Dm 644 "$srcdir/$pkgname-$pkgver/assets/titlegui.png" "$pkgdir/usr/share/pixmaps/titler.png"
+}
