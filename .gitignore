@@ -9,7 +9,7 @@ build/
 *.spec
 
 *.png
-!assets/titlegui.png
+!assets/titler.png
 *.jpg
 *.jpeg
 *.webp

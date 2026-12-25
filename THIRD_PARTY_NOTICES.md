@@ -1,71 +1,49 @@
-# TitleGUI third-party notices
+# Titler third-party notices
 
-TitleGUI itself is licensed under the Business Source License 1.1; see
-[`LICENSE`](LICENSE). These notices cover components bundled inside the
-standalone Linux release executable.
+Titler itself is currently licensed under the Business Source License 1.1; see
+[`LICENSE`](LICENSE). Licensing review and recommendations are in
+[`docs/LICENSING.md`](docs/LICENSING.md).
 
-## Noto Sans fonts
+## PySide6 / Qt 6
 
-- Files: `assets/fonts/NotoSans-Regular.ttf`, `NotoSans-Bold.ttf`,
-  `NotoSans-Italic.ttf`, `NotoSans-BoldItalic.ttf`
-- Copyright 2018 The Noto Project Authors (github.com/googlei18n/noto-fonts)
-- License: SIL Open Font License 1.1 — full text in `assets/fonts/OFL.txt`
-- Source: https://github.com/notofonts/noto-fonts
+- Package: PySide6 / Qt 6 (QtCore, QtGui, QtWidgets)
+- Licence options: LGPL-3.0-only, GPL-3.0-only, Qt Commercial (Qt GPL exception applies)
+- Upstream: https://doc.qt.io/qt-6/ and https://doc.qt.io/qtforpython-6/
+- System package used on Arch Linux: `pyside6` (Qt 6 shared libraries are dynamically linked)
 
-## FFmpeg
+## FFmpeg and ffprobe
 
-- Version: 7.0.2 static build for Linux x86_64
-- Build provider: https://johnvansickle.com/ffmpeg/
-- License: GNU General Public License version 3 (GPLv3) — full text in
-  `packaging/GPL-3.0.txt`
-- Corresponding source code: https://ffmpeg.org/releases/ffmpeg-7.0.2.tar.xz
-- Build details and library versions: https://johnvansickle.com/ffmpeg/ and
-  the `readme.txt` from the provider's release archive. The provider's build
-  configuration is reproduced in the upstream release information.
+- System package inspected: `ffmpeg 9.1` on Arch Linux, declared `GPL-3.0-only`
+- Used as separate executables for probing, persistent proxy generation and export encoding
+- Upstream: https://ffmpeg.org/ (source and build details at the distribution package level)
+- If a standalone bundle includes FFmpeg, include its GPL notice and corresponding source offer
+- The earlier bundled static build metadata (7.0.2, GPLv3) remains documented in git history; the new Qt architecture does not require bundling FFmpeg
 
-The standalone executable invokes the bundled `ffmpeg` and `ffprobe`
-executables for image normalisation and video frame extraction. They remain
-separate executable programs bundled alongside TitleGUI.
+## libmpv / mpv
 
-## TkinterDnD2 / tkdnd
+- System package inspected: `mpv 0.42.0` (`libmpv.so.2`), declared `GPL-2.0-or-later AND LGPL-2.1-or-later`
+- Loaded dynamically with `ctypes` for unified audio/video decoding and playback
+- Upstream: https://mpv.io/ and https://github.com/mpv-player/mpv
 
-- TkinterDnD2 0.7.0 wraps the tkdnd Tk extension for native drag-and-drop.
-- License: MIT (wrapper) — full text in `packaging/LICENSE-tkinterdnd2.txt`
-- Upstream: https://github.com/Eliav2/tkinterdnd2 and
-  https://github.com/petasis/tkdnd
+## Pillow
 
-## Downloadable AI models and optional runtimes (not bundled)
+- Licence: HPND / MIT-CMU
+- Upstream: https://python-pillow.org/
 
-TitleGUI does not bundle model weights or the optional Python inference
-packages. When downloaded or imported by the user, the following upstream
-licenses apply:
+## Optional Python dependencies (not bundled)
 
-- Whisper.cpp / OpenAI Whisper GGML models: MIT License.
-  Upstream: https://github.com/ggerganov/whisper.cpp and
-  https://huggingface.co/ggerganov/whisper.cpp
-- U-2-Net, U-2-Net Human Segmentation, U-2-NetP and DIS / IS-Net ONNX models:
-  Apache License 2.0. The ONNX redistributions are fetched from rembg's
-  release assets, which are provided under the MIT License.
-  Upstream: https://github.com/xuebinqin/U-2-Net,
-  https://github.com/xuebinqin/DIS and https://github.com/danielgatis/rembg
-- Optional `onnxruntime` Python binding: MIT License.
-  Upstream: https://github.com/microsoft/onnxruntime
-- Optional `numpy`: BSD-3-Clause License. Upstream: https://numpy.org
-- Optional `faster-whisper` and `openai-whisper`: MIT License, used only if
-  the user installs them for the alternative Python transcription backends.
-- Optional `whisper-cli` executable: MIT License, used only if the user
-  installs/builds whisper.cpp locally.
+- NumPy: BSD-3-Clause — https://numpy.org
+- ONNX Runtime: MIT — https://github.com/microsoft/onnxruntime
+- keyring: MIT — https://github.com/jaraco/keyring
+- faster-whisper / openai-whisper: MIT
+- whisper.cpp: MIT — https://github.com/ggerganov/whisper.cpp
+- AI model weights are never bundled; users obtain them separately
 
-Users are responsible for reviewing the upstream license files before
-redistributing downloaded model files.
+## Fonts
 
-## Python, Tcl/Tk and Pillow
+- Noto Sans: SIL Open Font License 1.1 (`assets/fonts/OFL.txt`)
+- Upstream: https://github.com/notofonts/noto-fonts
 
-The standalone executable includes a portable Python 3.12 runtime, Tcl/Tk 9.0
-and Pillow 10.4.0 to run the graphical application. The Python runtime is the
-`python-build-standalone` distribution from Astral:
-https://github.com/astral-sh/python-build-standalone
+## Legacy Tk implementation reference
 
-- Python: PSF License Agreement — https://docs.python.org/3/license.html
-- Tcl/Tk: Tcl/Tk License — https://www.tcl-lang.org/software/tcltk/license.html
-- Pillow: HPND License — https://python-pillow.org/HPND/
+The transitional `titlegui.py` file in this branch is not part of the new `titler` package or installed entry point. The packaged Qt application does not require Tcl/Tk or TkinterDnD2. TkinterDnD2 0.7.0 (MIT) and Tcl/Tk notices from earlier releases remain in git history and `packaging/LICENSE-tkinterdnd2.txt` until the legacy file is removed after feature parity.

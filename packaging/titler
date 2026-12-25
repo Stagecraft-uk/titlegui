@@ -1,2 +1,4 @@
 #!/bin/sh
-exec /usr/bin/python3 /usr/lib/titler/titlegui.py "$@"
+PYTHONPATH="${PYTHONPATH:+$PYTHONPATH:}/usr/lib/titler"
+export PYTHONPATH
+exec /usr/bin/python3 -m titler "$@"

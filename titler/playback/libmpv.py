@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import ctypes
 import ctypes.util
+import locale
 import os
 import sys
 import threading
@@ -195,6 +196,10 @@ class LibMpvBackend:
         )
 
     def _create(self) -> None:
+        try:
+            locale.setlocale(locale.LC_NUMERIC, "C")
+        except locale.Error:
+            pass
         handle = self._lib.mpv_create()
         if not handle:
             raise LibMpvError("mpv_create failed")
